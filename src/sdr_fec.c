@@ -8,6 +8,7 @@
 //  2022-07-08  1.0  port sdr_fec.py to C
 //  2024-01-26  1.1  sdr_decode_rs() returns number of error bits
 //  2026-06-05  1.2  remove libfec dependency
+//  2026-11-14  1.3  add sdr_decode_rs_eras() for errors-and-erasures decoding
 //
 #include "pocket_sdr.h"
 
@@ -226,6 +227,90 @@ static int rs_correct_errors(const rs_ccsds_t *rs, uint8_t *data,
     return count;
 }
 
+// find RS error locator polynomial with erasures ------------------------------
+static int rs_find_locator_eras(const rs_ccsds_t *rs, const uint8_t *syn,
+    const int *eras_pos, int no_eras, uint8_t *lambda)
+{
+    uint8_t b[RS_NROOTS + 1], t[RS_NROOTS + 1];
+
+    // initialize lambda as erasure locator polynomial
+    memset(lambda, 0, RS_NROOTS + 1);
+    lambda[0] = 1;
+    for (int i = 0; i < no_eras; i++) {
+        uint8_t u = rs->alpha_to[rs_mod255(RS_PRIM * (RS_N - 1 - eras_pos[i]))];
+        for (int j = i + 1; j > 0; j--) {
+            lambda[j] ^= rs_mul(rs, u, lambda[j-1]);
+        }
+    }
+    memcpy(b, lambda, RS_NROOTS + 1);
+
+    int el = no_eras;
+    for (int r = no_eras + 1; r <= RS_NROOTS; r++) {
+        uint8_t d = 0;
+        for (int i = 0; i < r; i++) {
+            d ^= rs_mul(rs, lambda[i], syn[r-1-i]);
+        }
+        if (d == 0) {
+            memmove(b + 1, b, RS_NROOTS);
+            b[0] = 0;
+        } else {
+            t[0] = lambda[0];
+            for (int i = 0; i < RS_NROOTS; i++) {
+                t[i+1] = lambda[i+1] ^ rs_mul(rs, d, b[i]);
+            }
+            if (2 * el <= r + no_eras - 1) {
+                el = r + no_eras - el;
+                for (int i = 0; i <= RS_NROOTS; i++) {
+                    b[i] = rs_div(rs, lambda[i], d);
+                }
+            } else {
+                memmove(b + 1, b, RS_NROOTS);
+                b[0] = 0;
+            }
+            memcpy(lambda, t, RS_NROOTS + 1);
+        }
+    }
+    int deg = 0;
+    for (int i = 0; i <= RS_NROOTS; i++) {
+        if (lambda[i]) deg = i;
+    }
+    return deg;
+}
+
+// decode CCSDS RS(255,223) data with erasures ---------------------------------
+static int rs_decode_ccsds_eras(uint8_t *data, const int *eras_pos, int no_eras)
+{
+    rs_ccsds_t *rs = &RS_CCSDS;
+    uint8_t cdata[RS_N], syn[RS_NROOTS], lambda[RS_NROOTS + 1];
+    uint8_t omega[RS_NROOTS];
+    int root[RS_NROOTS], loc[RS_NROOTS];
+
+    if (no_eras < 0 || no_eras > RS_NROOTS) return -1;
+
+    rs_init_ccsds(rs);
+    for (int i = 0; i < RS_N; i++) {
+        cdata[i] = rs->tal1[data[i]];
+    }
+    if (!rs_syndromes(rs, cdata, syn)) return 0;
+
+    int deg_lambda = rs_find_locator_eras(rs, syn, eras_pos, no_eras, lambda);
+    if (deg_lambda <= 0 || deg_lambda > RS_NROOTS) return -1;
+
+    int count = rs_find_roots(rs, lambda, deg_lambda, root, loc);
+    if (count != deg_lambda) return -1;
+
+    rs_find_evaluator(rs, syn, lambda, omega);
+    if (rs_correct_errors(rs, cdata, lambda, omega, root, loc, count) < 0) {
+        return -1;
+    }
+    if (rs_syndromes(rs, cdata, syn)) return -1;
+
+    for (int i = 0; i < RS_N; i++) {
+        data[i] = rs->tal[cdata[i]];
+    }
+    return count;
+}
+
 // decode CCSDS RS(255,223) data ----------------------------------------------
 static int rs_decode_ccsds(uint8_t *data)
 {
@@ -366,9 +451,36 @@ int sdr_decode_rs(uint8_t *syms)
 {
     uint8_t buff[RS_N];
     int nerr = 0;
-    
+
     memcpy(buff, syms, RS_N);
     if (rs_decode_ccsds(syms) < 0) {
+        return -1;
+    }
+    for (int i = 0; i < RS_N; i++) {
+        nerr += count_bits(syms[i] ^ buff[i]);
+    }
+    return nerr;
+}
+
+//------------------------------------------------------------------------------
+//  Decode Reed-Solomon RS(255,223) code with erasures.
+//
+//  args:
+//      syms     (IO) RS-encoded data symbols as uint8_t array (length = 255).
+//                    Symbol errors are corrected before returning the function.
+//      eras_pos (I)  erasure positions as indexes of syms
+//      no_eras  (I)  number of erasures (<= 32)
+//
+//  return:
+//      Number of error bits corrected. (-1: too many errors)
+//
+int sdr_decode_rs_eras(uint8_t *syms, const int *eras_pos, int no_eras)
+{
+    uint8_t buff[RS_N];
+    int nerr = 0;
+
+    memcpy(buff, syms, RS_N);
+    if (rs_decode_ccsds_eras(syms, eras_pos, no_eras) < 0) {
         return -1;
     }
     for (int i = 0; i < RS_N; i++) {

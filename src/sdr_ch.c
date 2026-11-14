@@ -38,6 +38,8 @@
 //  2026-07-19  1.25 add pre-combined E5ABQ replicas (a+b, a-b) to correlate
 //                   both sidebands in one pass once the polarity is calibrated
 //  2026-07-19  1.26 improve low-C/N0 acquisition and pilot tracking
+//  2026-11-14  1.27 coherent L6 CSK detection with 2nd candidates and
+//                   symbol reliabilities; lower L6 lost threshold
 //  2026-10-24  1.27 save the lock count at signal lost (ch->lost_lock) to
 //                   enable the Doppler-aided re-acquisition
 //  2026-10-25  1.28 carry over the decoded TOW and week across a
@@ -65,7 +67,7 @@
 #define THRES_CN0_L 34.0    // C/N0 threshold (dB-Hz) (lock)
 #define THRES_CN0_U 25.0    // C/N0 threshold (dB-Hz) (lost)
 #define THRES_CN0_EXT 30.0  // C/N0 threshold (dB-Hz) (assisted acquisition)
-#define THRES_CN0_L6 32.5   // C/N0 threshold (dB-Hz) (L6D/E lost)
+#define THRES_CN0_L6 30.0   // C/N0 threshold (dB-Hz) (L6D/E lost)
 #define THRES_PLI  0.25     // carrier lock detector threshold (cos 2*phi)
 #define LOST_TH    4        // lost decision count (C/N0/PLI windows of T_CN0)
 #define THRES_SYNC 0.02     // threshold for sec-code sync
@@ -77,6 +79,8 @@
 #define ACQ_INT    10       // acquisition interval (ms)
 #define CSK_WIN    280      // L6 CSK correlation window margin (chips)
 #define CSK_NFFT   10800    // L6 CSK chip-domain FFT size (>= 10230 + 2 * CSK_WIN)
+#define CSK_N_COH  8        // L6 CSK phase reference length (symbols)
+#define CSK_TH_COH 0.6      // L6 CSK phase coherence threshold
 
 #define DPI        (2.0 * PI)
 #define SQR(x)     ((x) * (x))
@@ -856,20 +860,45 @@ static int CSK(sdr_ch_t *ch, const sdr_cpx16_t *IQ, double coff_frc)
         i0 = ref - 255;
         i1 = ref;
     }
-    // detect correlation peak
-    double P_max = 0.0;
-    int ix = i0;
+    // carrier phase reference by recent P history (L6 PLL is non-Costas)
+    double I = 0.0, Q = 0.0, A = 0.0;
+    for (int i = SDR_N_HIST - CSK_N_COH; i < SDR_N_HIST; i++) {
+        I += ch->trk->P[i][0];
+        Q += ch->trk->P[i][1];
+        A += sqrt(SQR(ch->trk->P[i][0]) + SQR(ch->trk->P[i][1]));
+    }
+    double R = sqrt(SQR(I) + SQR(Q));
+    int coh = A > 0.0 && R >= CSK_TH_COH * A; // phase coherence test
+    float cs = coh ? (float)(I / R) : 0.0f, sn = coh ? (float)(Q / R) : 0.0f;
+    
+    // detect correlation peak (coherent if phase reference available)
+    double P1 = 0.0, P2 = 0.0;
+    int ix = i0, ix2 = i0;
     for (int i = i0; i <= i1; i++) {
         const float *c = cpx[M - W + i];
-        double P = SQR(c[0]) + SQR(c[1]); // squared magnitude
-        if (P <= P_max) continue;
-        P_max = P;
+        double P = coh ? c[0] * cs + c[1] * sn : SQR(c[0]) + SQR(c[1]);
+        if (P <= P1) continue;
+        P1 = P;
         ix = i;
     }
-    // add CSK symbol to buffer
+    // detect 2nd peak with a different symbol value
     uint8_t sym = (uint8_t)(255 - ix % 256);
+    for (int i = i0; i <= i1; i++) {
+        if ((uint8_t)(255 - i % 256) == sym) continue;
+        const float *c = cpx[M - W + i];
+        double P = coh ? c[0] * cs + c[1] * sn : SQR(c[0]) + SQR(c[1]);
+        if (P <= P2) continue;
+        P2 = P;
+        ix2 = i;
+    }
+    // add CSK symbol with 2nd candidate and unreliability to buffers
+    uint8_t sym2 = (uint8_t)(255 - ix2 % 256);
+    double rel = P1 > 0.0 ? (P2 > 0.0 ? P2 / P1 : 0.0) : 1.0;
+    uint8_t relia = (uint8_t)((rel > 1.0 ? 1.0 : rel) * 255.0 + 0.5);
     sdr_add_buff(ch->nav->syms, SDR_MAX_NSYM, &sym, sizeof(sym));
-
+    sdr_add_buff(ch->nav->syms2, SDR_MAX_NSYM, &sym2, sizeof(sym2));
+    sdr_add_buff(ch->nav->relia, SDR_MAX_NSYM, &relia, sizeof(relia));
+    
     // update code shift reference (ix = ref - symbol, see decode_L6_frame())
     if (ch->nav->fsync <= 0) {
         ch->trk->csk_ref = -1;

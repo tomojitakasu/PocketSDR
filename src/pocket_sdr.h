@@ -31,6 +31,7 @@
 //  2026-10-24  1.23 add fast and normal signal search slots to sdr_rcv_t
 //  2026-10-25  1.24 add TOW carry-over state to sdr_ch_t for fast re-fix
 //                   after re-acquisition
+//  2026-11-14  1.27 add 2nd candidate symbols and reliabilities to sdr_nav_t
 //
 #ifndef POCKET_SDR_H
 #define POCKET_SDR_H
@@ -254,6 +255,8 @@ typedef struct {                // SDR receiver navigation data type
     int seq, type, stat;        // sequence number, type, update status
     double coff;                // code offset for L6D/E CSK
     uint8_t syms[SDR_MAX_NSYM]; // nav symbols buffer
+    uint8_t syms2[SDR_MAX_NSYM]; // 2nd candidate symbols for L6D/E CSK
+    uint8_t relia[SDR_MAX_NSYM]; // symbol unreliability (0-255) for L6D/E CSK
     uint8_t data[SDR_MAX_DATA]; // navigation data buffer
     int lock_sf[16];            // lock time of subframes
     int week_p, week_n;         // previous decoded week and its repeat count
@@ -601,6 +604,7 @@ void sdr_nav_decode(sdr_ch_t *ch);
 // sdr_fec.c
 void sdr_decode_conv(const uint8_t *data, int N, uint8_t *dec_data);
 int sdr_decode_rs(uint8_t *syms);
+int sdr_decode_rs_eras(uint8_t *syms, const int *eras_pos, int no_eras);
 
 // sdr_ldpc.c
 int sdr_decode_LDPC(const char *type, const uint8_t *syms, int N,

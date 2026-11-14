@@ -56,6 +56,8 @@
 //  2025-03-28  1.8  fix symbol table access violation problem
 //  2026-06-13  1.9  update symbol-sync algorithm in symb_sync()
 //  2026-10-25  1.10 confirm or reject the TOW carried over a re-acquisition
+//  2026-11-14  1.11 robust L6 frame sync by preamble vote; retry L6 RS
+//                   decoding with erasures and 2nd candidate symbols
 //                   in update_tow()
 //
 #include "pocket_sdr.h"
@@ -1001,6 +1003,63 @@ static void decode_L5SQV(sdr_ch_t *ch)
     decode_L5_SBAS(ch);
 }
 
+// decode L6 frame RS with erasures and 2nd candidate symbols ------------------
+static int decode_L6_soft(sdr_ch_t *ch, const uint8_t *syms, uint8_t off,
+    uint8_t *buff)
+{
+    static const int tbl[][2] = { // number of {replaced, erased} symbols
+        {0, 8}, {0, 16}, {0, 24}, {2, 0}, {4, 0}, {6, 0}, {8, 0}, {4, 8},
+        {8, 8}, {8, 16}
+    };
+    int ofs = (int)(syms - ch->nav->syms);
+    const uint8_t *syms2 = ch->nav->syms2 + ofs;
+    const uint8_t *relia = ch->nav->relia + ofs;
+    
+    // select least reliable symbols (except known PRN field)
+    int idx[32], n_sel = 0;
+    for (int i = 5; i < 250; i++) {
+        if (n_sel >= 32 && relia[i] <= relia[idx[31]]) continue;
+        int j = n_sel < 32 ? n_sel : 31;
+        if (n_sel < 32) n_sel++;
+        for ( ; j > 0 && relia[idx[j-1]] < relia[i]; j--) {
+            idx[j] = idx[j-1];
+        }
+        idx[j] = i;
+    }
+    for (int k = 0; k < (int)(sizeof(tbl) / sizeof(tbl[0])); k++) {
+        int nf = tbl[k][0], ne = tbl[k][1], eras[32];
+        if (nf + ne > n_sel) continue;
+
+        uint8_t cw[255] = {0};
+        for (int i = 0; i < 246; i++) {
+            cw[9+i] = syms[4+i] + off;
+        }
+        cw[9] = ch->prn; // PRN field is known
+        for (int i = 0; i < nf; i++) { // replace by 2nd candidate symbols
+            cw[9 + idx[i] - 4] = syms2[idx[i]] + off;
+        }
+        for (int i = 0; i < ne; i++) { // erase next least reliable symbols
+            eras[i] = 9 + idx[nf+i] - 4;
+        }
+        memcpy(buff, cw, 255);
+        int nerr = sdr_decode_rs_eras(buff, eras, ne);
+        if (nerr < 0 || buff[9] != ch->prn) continue;
+
+        // reject likely miscorrection by corrected symbol reliabilities
+        int cost = 0;
+        for (int i = 10; i < 255; i++) {
+            if (buff[i] == cw[i]) continue;
+            int erased = 0;
+            for (int j = 0; j < ne; j++) {
+                if (eras[j] == i) erased = 1;
+            }
+            if (!erased) cost += 255 - relia[i-5];
+        }
+        if (cost <= 600) return nerr;
+    }
+    return -1;
+}
+
 // sync and decode L6 frame ([5]) ----------------------------------------------
 static void decode_L6_frame(sdr_ch_t *ch, const uint8_t *syms, int N)
 {
@@ -1008,28 +1067,44 @@ static void decode_L6_frame(sdr_ch_t *ch, const uint8_t *syms, int N)
     
     preamb[4] = ch->prn;
     
-    // sync 2 preamble differences
-    int n1 = 0, n2 = 0;
-    for (int i = 1; i < 5; i++) {
-        if ((uint8_t)(syms[i] - syms[0]) == (uint8_t)(preamb[i] - preamb[0])) n1++;
-    }
+    // vote common code shift offset by known symbols (robust to symbol errors)
+    uint8_t offs[10];
     for (int i = 0; i < 5; i++) {
-        if ((uint8_t)(syms[i+N] - syms[0]) == (uint8_t)(preamb[i] - preamb[0])) n2++;
+        offs[i]   = preamb[i] - syms[i];
+        offs[i+5] = preamb[i] - syms[i+N];
     }
-    if (n1 + n2 < 9) { // test # of symbol matches
+    int n_max = 0;
+    uint8_t off = 0;
+    for (int i = 0; i < 10; i++) {
+        int n = 0;
+        for (int j = 0; j < 10; j++) {
+            if (offs[j] == offs[i]) n++;
+        }
+        if (n > n_max) {
+            n_max = n;
+            off = offs[i];
+        }
+    }
+    if (n_max < 5) { // test # of offset votes
         unsync_nav(ch);
         return;
     }
     // restore symbols
     double time = ch->time - TOFF_L6DE;
-    uint8_t data[250], off = preamb[0] - syms[0];
+    uint8_t data[250];
     for (int i = 0; i < 250; i++) {
         data[i] = syms[i] + off;
     }
     // decode RS(255,223) and correct errors
     uint8_t buff[255] = {0};
     memcpy(buff + 9, data + 4, 246);
+    buff[9] = ch->prn; // PRN field is known
     ch->nav->nerr = sdr_decode_rs(buff);
+    
+    // retry with erasures and 2nd candidate symbols
+    if (ch->nav->nerr < 0) {
+        ch->nav->nerr = decode_L6_soft(ch, syms, off, buff);
+    }
     memcpy(data + 4, buff + 9, 246);
     
     if (ch->nav->nerr >= 0) {
@@ -1042,6 +1117,12 @@ static void decode_L6_frame(sdr_ch_t *ch, const uint8_t *syms, int N)
         ch->nav->stat = 1;
         ch->nav->count[0]++;
         out_log_nav(time, ch->sat, ch->sig, ch->prn, ch->nav->nerr, 2000, data);
+    } else if (ch->nav->fsync > 0) {
+        // hold frame sync on RS failure (frame timing confirmed by preamble)
+        ch->nav->ssync = ch->nav->fsync = ch->lock;
+        ch->nav->count[1]++;
+        sdr_log(3, "$LOG,%.3f,%s,%s,%d,QZS L6 FRAME RS ERROR", time, ch->sat,
+            ch->sig, ch->prn);
     } else {
         unsync_nav(ch);
         ch->nav->count[1]++;
