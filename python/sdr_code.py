@@ -1200,7 +1200,7 @@ def gen_code_L2C(N, R):
 
 # generate L5I code ([2]) ------------------------------------------------------
 def gen_code_L5I(prn):
-    if prn < 1 and prn > 210:
+    if prn < 1 or prn > 210:
         return NONE
     N = 10230
     if prn not in L5I:
@@ -1213,7 +1213,7 @@ def gen_code_L5I(prn):
 
 # generate L5Q code ([2]) ------------------------------------------------------
 def gen_code_L5Q(prn):
-    if prn < 1 and prn > 210:
+    if prn < 1 or prn > 210:
         return NONE
     N = 10230
     if prn not in L5Q:

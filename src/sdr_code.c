@@ -1526,8 +1526,9 @@ static int8_t *gen_code_E5AQP(int prn, int *N)
         const uint16_t *G = E5AQP_gen[prn-1];
         E5AQP[prn-1] = (int8_t *)sdr_malloc(*N);
         for (int i = 0; i < *N; i++) {
-            uint16_t code = (G[0] >> (14 - i % 15)) ^ (G[1] >> (10 - i % 11)) ^
-                 (G[2] >> (9 - i % 10));
+            // short-code hex values are MSB-first with zero padding at the end
+            uint16_t code = (G[0] >> (15 - i % 15)) ^ (G[1] >> (11 - i % 11)) ^
+                 (G[2] >> (11 - i % 10));
             E5AQP[prn-1][i] = CHIP[code & 1];
         }
     }

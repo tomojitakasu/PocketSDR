@@ -39,15 +39,25 @@ def sdr_sec_code(sig, prn):
     p = libsdr.sdr_sec_code(sig.encode(), c_int32(prn), byref(N))
     return np.array(p[:N.value], dtype='int8')
 
+# expected CBOC(6,1,1/11) code in libsdr (BOC(1,1) code -> 12 samples/chip) ----
+def cboc_code(code, sign):
+    scale = 32 # SDR_CBOC_SCALE in pocket_sdr.h
+    a = np.sqrt(10.0 / 11.0) * scale
+    b = np.sqrt( 1.0 / 11.0) * scale
+    lv = [int(np.floor(a * (1 if j < 6 else -1) +
+        sign * b * (1 if j % 2 == 0 else -1) + 0.5)) for j in range(12)]
+    chips = code[::2].astype('int32')
+    return (chips[:, None] * np.array(lv, dtype='int32')).ravel().astype('int8')
+
 # sdr_res_code() by libsdr -----------------------------------------------------
 def sdr_res_code(code, T, coff, fs, N, Nz):
     code = np.array(code, dtype='int8')
-    code_res = np.zeros(N + Nz, dtype='float32')
+    code_res = np.zeros((N + Nz) * 2, dtype='int8') # sdr_cpx16_t = I/Q int8 pair
     libsdr.sdr_res_code.argtypes = [
         ctypeslib.ndpointer('int8'), c_void_p, c_int32, c_double, c_double,
-        c_double, c_int32, c_int32, ctypeslib.ndpointer('float32')]
+        c_double, c_int32, c_int32, ctypeslib.ndpointer('int8')]
     libsdr.sdr_res_code(code, None, len(code), T, coff, fs, N, Nz, code_res)
-    return np.array(code_res, dtype='complex64')
+    return np.array(code_res[0::2] + 1j * code_res[1::2], dtype='complex64')
 
 # sdr_gen_code_fft() by libsdr -------------------------------------------------
 def sdr_gen_code_fft(code, T, coff, fs, N, Nz):
@@ -241,15 +251,15 @@ def test_01():
     err = 0
     for prn in range(1, 51):
         code = sdr_gen_code('E1B', prn)
-        code_ref = sdr_code.gen_code('E1B', prn)
+        code_ref = cboc_code(sdr_code.gen_code('E1B', prn), 1)
         if not np.all(code == code_ref):
             err = 1
     print('sdr_gen_code() E1B  : %s' % ('NG' if err else 'OK'))
-    
+
     err = 0
     for prn in range(1, 51):
         code = sdr_gen_code('E1C', prn)
-        code_ref = sdr_code.gen_code('E1C', prn)
+        code_ref = cboc_code(sdr_code.gen_code('E1C', prn), -1)
         if not np.all(code == code_ref):
             err = 1
     print('sdr_gen_code() E1C  : %s' % ('NG' if err else 'OK'))
@@ -621,8 +631,9 @@ def test_03():
     
     code_res = sdr_res_code(code, T, coff, fs, N, Nz)
     code_ref = sdr_code.res_code(code, T, coff, fs, N, Nz)
-    
-    err = not np.all(code_res == code_ref)
+
+    # for a real code libsdr duplicates I into Q for the fused correlator
+    err = not np.all(code_res == np.real(code_ref) * (1 + 1j))
     print('sdr_res_code()      : %s' % ('NG' if err else 'OK'))
 
 # sdr_gen_code_fft() -------------------------------------------------------------------

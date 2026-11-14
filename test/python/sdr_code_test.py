@@ -12,10 +12,12 @@ import sdr_code
 #  GNSS-DSP-tools (https://github.com/pmonta/GNSS-DSP-tools)
 #
 sys.path.append('../../GNSS-DSP-tools')
+sys.path.append('../../../GNSS-DSP-tools')
 import gnsstools.gps.ca
 import gnsstools.gps.l1cp
 import gnsstools.gps.l1cd
 import gnsstools.gps.l2cm
+import gnsstools.gps.l2cl
 import gnsstools.gps.l5i
 import gnsstools.gps.l5q
 import gnsstools.glonass.ca
@@ -75,14 +77,14 @@ def test01():
             err = 1
     print('test01 L1CA: %s' % ('NG' if err else 'OK'))
     
-    #err = 0
-    #for prn in range(1, 211):
-    #    code = sdr_code.gen_code('L1CP', prn)
-    #    code_ref = 1 - 2 * gnsstools.gps.l1cp.l1cp_code(prn)
-    #    code_ref = sdr_code.mod_code(code_ref, [1, -1])
-    #    if not np.all(code == code_ref):
-    #        err = 1
-    #print('test01 L1CP: %s' % ('NG' if err else 'OK'))
+    err = 0
+    for prn in range(1, 211):
+        # TMBOC(6,1,4/33): sample 0 of every 12-sample chip is +chip
+        code = sdr_code.gen_code('L1CP', prn)[::12]
+        code_ref = 1 - 2 * gnsstools.gps.l1cp.l1cp_code(prn)
+        if not np.all(code == code_ref):
+            err = 1
+    print('test01 L1CP: %s' % ('NG' if err else 'OK'))
     
     err = 0
     for prn in range(1, 211):
@@ -108,20 +110,19 @@ def test01():
             err = 1
     print('test01 L2CM: %s' % ('NG' if err else 'OK'))
    
-    #err = 0
-    #for prn in range(1, 64):
-    #    code = sdr_code.gen_code('L2CL', prn)
-    #    code_ref = 1 - 2 * gnsstools.gps.l2cl.l2cl_code(prn)
-    #    code_ref = sdr_code.mod_code(code_ref, [1, 0])
-    #    if not np.all(code == code_ref):
-    #        err = 1
-    #for prn in range(159, 211):
-    #    code = sdr_code.gen_code('L2CL', prn)
-    #    code_ref = 1 - 2 * gnsstools.gps.l2cl.l2cl_code(prn)
-    #    code_ref = sdr_code.mod_code(code_ref, [1, 0])
-    #    if not np.all(code == code_ref):
-    #        err = 1
-    #print('test01 L2CL: %s' % ('NG' if err else 'OK'))
+    err = 0
+    for prn in range(1, 64):
+        # TDM: CL chips at odd sample positions (mod_code [0, 1])
+        code = sdr_code.gen_code('L2CL', prn)
+        code_ref = 1 - 2 * gnsstools.gps.l2cl.l2cl_code(prn)
+        if np.any(code[0::2] != 0) or not np.all(code[1::2] == code_ref):
+            err = 1
+    for prn in range(159, 211):
+        code = sdr_code.gen_code('L2CL', prn)
+        code_ref = 1 - 2 * gnsstools.gps.l2cl.l2cl_code(prn)
+        if np.any(code[0::2] != 0) or not np.all(code[1::2] == code_ref):
+            err = 1
+    print('test01 L2CL: %s' % ('NG' if err else 'OK'))
     
     err = 0
     for prn in range(1, 211):
