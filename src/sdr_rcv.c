@@ -40,6 +40,9 @@
 //                   anchors and a per-cycle test cap
 //                   fix the re-acquisition aid never applied (ch->lock cleared
 //                   at signal lost before the re_acq() test)
+//  2026-11-04  1.18 zero-fill the IF data lost by a device buffer overflow to
+//                   keep the receiver time consistent with the device sample
+//                   count (the PVT recovers after the overflow)
 //
 #include "pocket_sdr.h"
 #ifdef __linux__
@@ -841,22 +844,25 @@ void sdr_rcv_free(sdr_rcv_t *rcv)
 }
 
 // read IF data ----------------------------------------------------------------
-static int read_data(sdr_rcv_t *rcv, uint8_t *raw, int N)
+//   nskip returns the cycles of IF data skipped by device buffer overflows.
+static int read_data(sdr_rcv_t *rcv, uint8_t *raw, int N, int *nskip)
 {
+    *nskip = 0;
     if (rcv->dev == SDR_DEV_FILE) { // file input
         if (fread(raw, N, 1, (FILE *)rcv->dp) < 1) {
             return 0; // end of file
         }
     } else if (rcv->dev == SDR_DEV_USB) { // Pocket SDR FE
         sdr_dev_t *dev = (sdr_dev_t *)rcv->dp;
-        int novr = dev->novr;
+        int64_t nbyte = dev->nskip;
         while (!sdr_dev_read(dev, raw, N)) {
             if (!rcv->state) return 0;
             sdr_sleep_msec(1);
         }
-        if (dev->novr > novr) {
-            sdr_log(3, "$LOG,%.3f,%s,%d,DEVICE BUFFER OVERFLOW (UNREAD IF DATA "
-                "DISCARDED)", rcv->ix * SDR_CYC, "", 0);
+        if (dev->nskip > nbyte) {
+            *nskip = (int)((dev->nskip - nbyte) / N);
+            sdr_log(3, "$LOG,%.3f,%s,%d,DEVICE BUFFER OVERFLOW (%.3fs IF DATA "
+                "ZERO-FILLED)", rcv->ix * SDR_CYC, "", 0, *nskip * SDR_CYC);
         }
     } else if (rcv->dev == SDR_DEV_SOAPY) { // SoapySDR device
         uint8_t *buff[SDR_MAX_RFCH];
@@ -1053,6 +1059,27 @@ static void write_buff(sdr_rcv_t *rcv, const uint8_t *raw, int64_t ix)
     set_buff_ix(rcv, ix); // update IF data buffer write pointer
 }
 #undef WR_CH
+
+// zero-fill IF data buffer for a cycle lost by a device buffer overflow --------
+//   The cycle is consumed so that the IF buffer position and the receiver time
+//   keep the sample count of the device across the overflow.
+static void write_gap_buff(sdr_rcv_t *rcv, int64_t ix)
+{
+    int base = rcv->N * (int)(ix % MAX_BUFF);
+    
+    for (int i = 0; i < rcv->nrfch; i++) {
+        memset(rcv->buff[i]->data + base, 0, sizeof(sdr_cpx8_t) * rcv->N);
+    }
+    // combine RF CH IF data into array CH IF data (multi-CH inputs)
+    if (rcv->nrfch >= 2) {
+        sdr_mutex_lock(&rcv->mtx);
+        for (int m = 0; m < rcv->narch; m++) {
+            sdr_arch_combine(rcv->arch + m, rcv, base);
+        }
+        sdr_mutex_unlock(&rcv->mtx);
+    }
+    set_buff_ix(rcv, ix); // update IF data buffer write pointer
+}
 
 // re-acquisition --------------------------------------------------------------
 static int re_acq(sdr_rcv_t *rcv, sdr_ch_t *ch)
@@ -1509,9 +1536,10 @@ static void raise_rcv_pri(void)
 static void *rcv_thread(void *arg)
 {
     sdr_rcv_t *rcv = (sdr_rcv_t *)arg;
-    int nraw = raw_size(rcv), size, sum_size = 0;
+    int nraw = raw_size(rcv), size, sum_size = 0, nskip;
     uint32_t tick = sdr_get_tick(), tick_r = tick;
     uint8_t *raw = (uint8_t *)sdr_malloc(nraw);
+    uint8_t *zero = (uint8_t *)sdr_malloc(nraw);
 #ifdef __linux__
     prctl(PR_SET_NAME, "sdr_rcv"); // thread name for top -H
 #endif
@@ -1534,13 +1562,21 @@ static void *rcv_thread(void *arg)
             out_log_time(ix * SDR_CYC);
         }
         // read raw IF data
-        if (!(size = read_data(rcv, raw, nraw))) {
+        if (!(size = read_data(rcv, raw, nraw, &nskip))) {
             sdr_sleep_msec(500);
             rcv->state = 0;
             continue;
         }
         sum_size += size;
         
+        // zero-fill the IF data lost by a device buffer overflow, advancing
+        // the cycle so that the receiver time keeps the device sample count
+        for ( ; nskip > 0 && rcv->state; nskip--, ix++) {
+            write_gap_buff(rcv, ix);
+            rcv->stats.sum += sdr_rcv_write_str(rcv, SDR_STR_IFDATA, zero,
+                nraw) * 1e-6;
+            sdr_pvt_udsol(rcv->pvt, ix);
+        }
         // write IF data buffer
         write_buff(rcv, raw, ix);
         
@@ -1574,6 +1610,7 @@ static void *rcv_thread(void *arg)
         sdr_sdev_stop((sdr_sdev_t *)rcv->dp);
     }
     sdr_free(raw);
+    sdr_free(zero);
     return NULL;
 }
 

@@ -22,6 +22,8 @@
 //  2026-08-07  1.10 recover a FE left streaming by a killed session
 //  2026-09-28  1.11 enlarge raw data buffer beyond USB transfers in flight
 //                   detect raw data buffer overflow
+//  2026-11-04  1.12 skip the unread data on a buffer overflow in a multiple of
+//                   the read size and count the skipped bytes
 //
 #include "pocket_sdr.h"
 #ifdef WIN32
@@ -416,8 +418,10 @@ int sdr_dev_stop(sdr_dev_t *dev)
 //
 //  notes:
 //      If the reader lags behind so far that the unread data may have been
-//      overwritten by the USB transfers, the unread data are discarded and
-//      dev->novr is incremented.
+//      overwritten by the USB transfers, the unread data are skipped in a
+//      multiple of size, dev->nskip is increased by the skipped bytes and
+//      dev->novr is incremented. The reader can keep its sample count
+//      consistent with the device by padding the skipped bytes.
 //
 int sdr_dev_read(sdr_dev_t *dev, uint8_t *buff, int size)
 {
@@ -426,7 +430,9 @@ int sdr_dev_read(sdr_dev_t *dev, uint8_t *buff, int size)
     sdr_mutex_unlock(&dev->mtx);
     
     if (wp - dev->rp > BUFF_SIZE - SDR_SIZE_UBUFF) { // raw data buffer overflow
-        dev->rp = wp;
+        int64_t n = (wp - dev->rp) / size * size;
+        dev->rp += n;
+        dev->nskip += n;
         dev->novr++;
         return 0;
     }

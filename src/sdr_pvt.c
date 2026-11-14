@@ -18,6 +18,10 @@
 //  2026-10-25  1.5  accept observation data of the channels with the TOW
 //                   carried over a re-acquisition
 //                   inherit the last fix position regardless of the CPU time
+//  2026-11-05  1.6  resync the epoch time on a persistent common offset of the
+//                   pseudoranges (e.g. IF data lost upstream of the host ring
+//                   or a signal simulator restart)
+//  2026-11-09  1.7  exclude the channels out of lock from the epoch seeding
 //
 #include "pocket_sdr.h"
 
@@ -29,6 +33,9 @@
 #define STD_ERR        0.015    // std-dev of carrier phase noise (m)
 #define FILE_NAV       ".pocket_navdata.csv" // navigation data file
 #define MAXDTGLO       (86400.0*7.0) // max age of GLONASS almanac (s)
+#define MIN_SAT_RESYNC 5        // min satellites with a common offset to resync
+#define TOL_OFF_RESYNC 0.05     // tolerance of a common offset (s)
+#define CNT_OFF_RESYNC 5        // consecutive epochs required to resync
 
 #define ROUND(x)   (int)floor((x) + 0.5)
 #define SQRT(x)    ((x) > 0.0 ? sqrt(x) : 0.0)
@@ -705,6 +712,8 @@ sdr_pvt_t *sdr_pvt_new(sdr_rcv_t *rcv)
     pvt->nav->na = pvt->nav->namax = MAXSAT;
     pvt->sol = (sol_t *)sdr_malloc(sizeof(sol_t));
     pvt->ssat = (ssat_t *)sdr_malloc(sizeof(ssat_t) * MAXSAT);
+    pvt->toff = (double *)sdr_malloc(sizeof(double) * MAX_NOBS);
+    pvt->tsat = (int *)sdr_malloc(sizeof(int) * MAX_NOBS);
     pvt->rtcm = (rtcm_t *)sdr_malloc(sizeof(rtcm_t));
     init_rtcm(pvt->rtcm);
     set_obs_idx(rcv);
@@ -736,6 +745,8 @@ void sdr_pvt_free(sdr_pvt_t *pvt)
     sdr_free(pvt->nav);
     sdr_free(pvt->sol);
     sdr_free(pvt->ssat);
+    sdr_free(pvt->toff);
+    sdr_free(pvt->tsat);
     free_rtcm(pvt->rtcm);
     sdr_free(pvt->rtcm);
     sdr_free(pvt);
@@ -755,7 +766,10 @@ static void set_sync(sdr_pvt_t *pvt, int sync, double time, const char *sig,
 // initialize epoch time and cycle ---------------------------------------------
 static void init_epoch(sdr_pvt_t *pvt, int64_t ix, sdr_ch_t *ch)
 {
-    if (!ch->week) return;
+    // a channel out of lock holds a frozen stale TOW and a TOW carried over
+    // a re-acquisition follows the receiver sample clock: neither can seed
+    // the epoch after a resync caused by a time slip
+    if (ch->state != SDR_STATE_LOCK || !ch->week || ch->tow_pred) return;
 
     // a wrong week is baked into pvt->time and never revised, so seed the epoch
     // only from a week corroborated by another channel or by a repeated decode
@@ -772,11 +786,11 @@ static void init_epoch(sdr_pvt_t *pvt, int64_t ix, sdr_ch_t *ch)
 }
 
 // generate pseudorange --------------------------------------------------------
-static double gen_prng(gtime_t time, const sdr_ch_t *ch)
+static double gen_prng(sdr_pvt_t *pvt, const sdr_ch_t *ch)
 {
     int week;
-    double tau = 0.0, tow = time2gpst(time, &week);
-    
+    double tau = 0.0, tow = time2gpst(pvt->time, &week);
+
     if (ch->week > 0) {
         // wrap the TOW difference instead of using ch->week: the epoch and the
         // channel TOW straddle the end of week for a moment at the rollover
@@ -795,6 +809,15 @@ static double gen_prng(gtime_t time, const sdr_ch_t *ch)
     // offset when a GEO/IGSO satellite seeds init_epoch with the 0.07 s MEO
     // nominal - a receiver clock bias absorbed by the PVT solution)
     if (tau < -0.02 || tau > 0.167) {
+        // save the offset to detect a common time offset of the epoch,
+        // excluding a TOW carried over a re-acquisition which follows the
+        // slipped receiver sample clock
+        int sat;
+        if (ch->week > 0 && !ch->tow_pred && pvt->ntoff < MAX_NOBS &&
+            (sat = satid2no(ch->sat))) {
+            pvt->toff[pvt->ntoff] = tau;
+            pvt->tsat[pvt->ntoff++] = sat;
+        }
         sdr_log(3, "$LOG,%.3f,%s,%s,%d,PSEUDORANGE OUT OF RANGE (%.6f)",
             ch->time, ch->sat, ch->sig, ch->prn, tau);
         return 0.0;
@@ -834,12 +857,14 @@ static double gen_cphas(const sdr_ch_t *ch, double P)
 }
 
 // update observation data -----------------------------------------------------
-static void update_obs(gtime_t time, obs_t *obs, sdr_ch_t *ch)
+static void update_obs(sdr_pvt_t *pvt, sdr_ch_t *ch)
 {
+    gtime_t time = pvt->time;
+    obs_t *obs = pvt->obs;
     uint8_t code = sig2code(ch->sig);
-    double P = gen_prng(time, ch);
+    double P = gen_prng(pvt, ch);
     int i, idx = ch->obs_idx, sat;
-    
+
     if (strstr(ch->sat, "R-") || strstr(ch->sat, "R+")) return;
     if (P <= 0.0 || idx < 0 || !(sat = satid2no(ch->sat))) return;
     
@@ -889,7 +914,7 @@ void sdr_pvt_udobs(sdr_pvt_t *pvt, int64_t ix, sdr_ch_t *ch)
     if (pvt->ix > 0 && ix == pvt->ix) { // update observation data
         if (ch->state == SDR_STATE_LOCK && ch->tow >= 0 && ch->tow_v > 0 &&
             (ch->nav->fsync > 0 || ch->trk->sec_sync > 0 || ch->tow_pred)) {
-            update_obs(pvt->time, pvt->obs, ch);
+            update_obs(pvt, ch);
         }
         pvt->nch++;
     }
@@ -1255,6 +1280,56 @@ static void res_obs_consist(double time, obs_t *obs)
     }
 }
 
+// compare doubles for qsort ----------------------------------------------------
+static int cmp_off(const void *a, const void *b)
+{
+    double d = *(const double *)a - *(const double *)b;
+    return d < 0.0 ? -1 : (d > 0.0 ? 1 : 0);
+}
+
+// resync epoch time on a persistent common time offset of the pseudoranges ----
+//   The receiver time slips by IF data lost upstream of the host ring (no gap
+//   detectable by the host) or jumps by a signal simulator restart. Then the
+//   pseudoranges of the channels with decoded TOWs deviate from the gate in
+//   gen_prng() by a common offset and the PVT never recovers. Detect the
+//   condition and invalidate the epoch to re-seed it by init_epoch().
+static void resync_epoch(sdr_pvt_t *pvt)
+{
+    double off[MAX_NOBS];
+    int n = pvt->ntoff;
+    
+    pvt->ntoff = 0;
+    if (n < MIN_SAT_RESYNC) {
+        pvt->count_off = 0;
+        return;
+    }
+    memcpy(off, pvt->toff, sizeof(double) * n);
+    qsort(off, n, sizeof(double), cmp_off);
+    double med = n % 2 ? off[n/2] : (off[n/2-1] + off[n/2]) / 2.0;
+    
+    // count satellites consistent with the median offset
+    uint8_t mask[MAXSAT] = {0};
+    int nsat = 0;
+    for (int i = 0; i < n; i++) {
+        int sat = pvt->tsat[i];
+        if (fabs(pvt->toff[i] - med) > TOL_OFF_RESYNC || mask[sat-1]) continue;
+        mask[sat-1] = 1;
+        nsat++;
+    }
+    if (nsat < MIN_SAT_RESYNC || nsat <= pvt->sol->ns) {
+        pvt->count_off = 0;
+        return;
+    }
+    if (++pvt->count_off < CNT_OFF_RESYNC) return;
+    pvt->count_off = 0;
+    
+    double time = pvt->ix * SDR_CYC;
+    pvt->ix = 0; // invalidate the epoch to re-seed it by init_epoch()
+    set_sync(pvt, SDR_SYNC_UNKNOWN, time, "", 0);
+    sdr_log(3, "$LOG,%.3f,PVT EPOCH RESYNC (OFF=%.3fs NSAT=%d)", time, med,
+        nsat);
+}
+
 //------------------------------------------------------------------------------
 //  Update PVT solution.
 //
@@ -1314,6 +1389,8 @@ void sdr_pvt_udsol(sdr_pvt_t *pvt, int64_t ix)
                     pvt->ix * SDR_CYC, dtr);
             }
         }
+        // resync epoch time on a persistent common offset of the pseudoranges
+        resync_epoch(pvt);
     }
     sdr_mutex_unlock(&pvt->mtx);
 }

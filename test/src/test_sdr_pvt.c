@@ -391,6 +391,81 @@ static void test_sdr_pvt_udsol_api(void)
     cleanup_files();
 }
 
+// run one epoch with a common receiver time offset of -0.12 s -----------------
+static void run_offset_epoch(sdr_pvt_t *pvt, sdr_ch_t *ch, sdr_trk_t *trk,
+    sdr_nav_t *nav, int nsat, int tow_pred)
+{
+    int64_t ix = pvt->ix;
+
+    for (int i = 0; i < nsat; i++) {
+        setup_channel(ch, trk, nav);
+        snprintf(ch->sat, sizeof(ch->sat), "G%02d", i + 1);
+        ch->prn = i + 1;
+        ch->no = i + 2;
+        ch->tow_pred = tow_pred;
+        ch->coff = 0.0;
+        // tau = -0.12: out of the gate in gen_prng()
+        ch->tow = (int)(time2gpst(pvt->time, NULL) * 1000.0 + 0.5) + 120;
+        sdr_pvt_udobs(pvt, ix, ch);
+    }
+    sdr_pvt_udsol(pvt, ix);
+}
+
+// test epoch resync on a persistent common time offset ------------------------
+static void test_sdr_pvt_epoch_resync(void)
+{
+    sdr_rcv_t rcv;
+    sdr_pvt_t *pvt = new_test_pvt(&rcv);
+    sdr_ch_t ch;
+    sdr_trk_t trk;
+    sdr_nav_t nav;
+
+    rcv.nch = 6;
+    pvt->ix = 200000;
+    pvt->sync = SDR_SYNC_FINE;
+
+    // TOWs carried over a re-acquisition never trigger a resync
+    for (int e = 0; e < 7; e++) {
+        run_offset_epoch(pvt, &ch, &trk, &nav, 6, 1);
+        TEST_ASSERT_TRUE(pvt->ix > 0);
+    }
+    // 5 consecutive epochs with a common offset of >= 5 satellites resync
+    for (int e = 0; e < 4; e++) {
+        run_offset_epoch(pvt, &ch, &trk, &nav, 6, 0);
+        TEST_ASSERT_TRUE(pvt->ix > 0);
+    }
+    run_offset_epoch(pvt, &ch, &trk, &nav, 6, 0);
+    TEST_ASSERT_EQ_INT(0, (int)pvt->ix);
+    TEST_ASSERT_EQ_INT(SDR_SYNC_UNKNOWN, pvt->sync);
+
+    // a channel out of lock never re-seeds the epoch
+    int64_t ix = 212000;
+    setup_channel(&ch, &trk, &nav);
+    ch.nav->week_n = 2;
+    ch.tow = 1012555;
+    ch.state = SDR_STATE_IDLE;
+    sdr_pvt_udobs(pvt, ix, &ch);
+    TEST_ASSERT_EQ_INT(0, (int)pvt->ix);
+
+    // a TOW carried over a re-acquisition never re-seeds the epoch
+    ch.state = SDR_STATE_LOCK;
+    ch.tow_pred = 1;
+    sdr_pvt_udobs(pvt, ix, &ch);
+    TEST_ASSERT_EQ_INT(0, (int)pvt->ix);
+
+    // the epoch is re-seeded by a channel with a decoded TOW
+    ch.tow_pred = 0;
+    sdr_pvt_udobs(pvt, ix, &ch);
+    TEST_ASSERT_TRUE(pvt->ix > 0);
+    TEST_ASSERT_EQ_INT(SDR_SYNC_COARSE, pvt->sync);
+    double tow = time2gpst(pvt->time, NULL);
+    double tau = tow - ch.tow * 1e-3 - (pvt->ix - ix) * SDR_CYC;
+    TEST_ASSERT_TRUE(fabs(tau - 0.07) <= 0.021);
+
+    sdr_pvt_free(pvt);
+    cleanup_files();
+}
+
 // main ------------------------------------------------------------------------
 int main(void)
 {
@@ -406,6 +481,7 @@ int main(void)
     TEST_RUN(test_adjgpsweek_nearest_era);
     TEST_RUN(test_sdr_pvt_udnav_gps_week);
     TEST_RUN(test_sdr_pvt_udsol_api);
+    TEST_RUN(test_sdr_pvt_epoch_resync);
     cleanup_files();
     return 0;
 }

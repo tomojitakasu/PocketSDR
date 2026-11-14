@@ -31,6 +31,8 @@
 //  2026-10-24  1.23 add fast and normal signal search slots to sdr_rcv_t
 //  2026-10-25  1.24 add TOW carry-over state to sdr_ch_t for fast re-fix
 //                   after re-acquisition
+//  2026-11-04  1.25 add skipped raw data byte count to sdr_dev_t
+//  2026-11-05  1.26 add epoch resync state to sdr_pvt_t
 //  2026-11-14  1.27 add 2nd candidate symbols and reliabilities to sdr_nav_t
 //
 #ifndef POCKET_SDR_H
@@ -173,6 +175,7 @@ typedef struct {                // Pocket SDR FE device type
     int64_t rp, wp;             // read/write pointer of raw data buffer
     uint8_t *buff;              // raw data buffer
     int novr;                   // number of raw data buffer overflows
+    int64_t nskip;              // raw data bytes skipped by buffer overflows
     sdr_thread_t thread;        // USB event handler thread
     sdr_mutex_t mtx;            // lock flag
 } sdr_dev_t;
@@ -343,6 +346,10 @@ typedef struct {                // SDR PVT type
     rtcm_t *rtcm;               // RTCM control
     double latency;             // solution latency (s)
     int week_c, ch_c;           // candidate week and its channel for the epoch
+    double *toff;               // out-of-gate pseudorange offsets (s)
+    int *tsat;                  // out-of-gate pseudorange satellites
+    int ntoff;                  // number of out-of-gate pseudoranges
+    int count_off;              // consecutive epochs with a common time offset
     int count[3];               // solution, OBS and NAV count
     struct sdr_rcv_tag *rcv;    // pointer to SDR receiver
     sdr_mutex_t mtx;            // lock flag
