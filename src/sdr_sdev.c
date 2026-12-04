@@ -11,6 +11,8 @@
 //  2025-11-17  0.1  new
 //  2026-09-03  0.2  support multiple devices and RF channels
 //                   modify API sdr_sdev_open(), sdr_sdev_read()
+//  2026-11-24  0.3  enlarge the sampling data buffer to absorb a slow signal
+//                   search cycle, count the ring and UHD buffer overflows
 //
 #ifdef SOAPYSDR
 #include <SoapySDR/Device.h>
@@ -26,8 +28,8 @@
 #endif
 
 #define BUFF_SIZE     (1<<20)      // buffer size (bytes)
-#define BUFF_CNT      128          // buffer count of a RF channel
-#define BUFF_CNT_ALL  512          // max buffer count of all RF channels
+#define BUFF_CNT      256          // buffer count of a RF channel
+#define BUFF_CNT_ALL  1024         // max buffer count of all RF channels
 #define READ_TO       100000       // read timeout (us)
 #define OPEN_RETRY    3            // device open retry count
 #define RATE_TOL      100.0        // rate tolerance (sps)
@@ -438,6 +440,7 @@ sdr_sdev_t *sdr_sdev_open(const char *driver, int fmt, double rate,
     }
     sdev->rp = 0;
     sdev->state = 0;
+    sdev->novr = sdev->nuhd = 0;
     fprintf(stderr, "sdev: ndev=%d nch=%d sync=%d buff=%dMB/CH\n", ndev, nch,
         sdev->sync, (int)(sdev->bsize >> 20));
     return sdev;
@@ -565,6 +568,7 @@ static void *reader_thread(void *arg)
         if (ret == SOAPY_SDR_TIMEOUT) continue;
         if (ret == SOAPY_SDR_OVERFLOW) {
             ovcnt++;
+            sdev->nuhd++; // surfaced to the receiver by sdr_sdev_read()
             continue;
         }
         if (ret == 0) {
@@ -599,15 +603,23 @@ static void *reader_thread(void *arg)
                         gap / ssize / sdev->rate * 1e3);
                     gapcnt++;
                 }
-            } else if
- (gap < -(int64_t)ssize) { // timestamp went backwards
-                if (!backcnt++) {
+            } else { // the stream runs ahead of the timestamp position
+                // pos is computed with the requested rate, which differs from
+                // the actual sample rate by a sub-ppb amount, so pos falls
+                // behind wp by a slowly growing bias (measured 0.5 ppb =
+                // 1 sample / 2 min at 15.36 Msps). Rebase the origin on the
+                // current write pointer so that the next gap is measured
+                // against the recent stream: without this, a zero-fill snaps
+                // the device back to the absolute timestamp position and the
+                // accumulated bias becomes a permanent sample misalignment
+                // between the devices of a coherent array.
+                if (gap < -(int64_t)ssize && !backcnt++) {
                     fprintf(stderr, "sdev: dev%d timestamp backward ts=%.3fs "
                         "(%.3fms)\n", idev, ts_elapsed(tick),
                         -gap / ssize / sdev->rate * 1e3);
                 }
-                gap = 0;
-            } else {
+                sdev->tns0[idev] = tns - (long long)
+                    ((double)sdev->wp[ch0] / ssize / sdev->rate * 1e9 + 0.5);
                 gap = 0;
             }
         }
@@ -812,7 +824,9 @@ int sdr_sdev_read(sdr_sdev_t *sdev, uint8_t **buff, int size)
     bsize = wp - sdev->rp;
     
     if (bsize > sdev->bsize) {
-        fprintf(stderr, "sdev: buffer overflown\n");
+        sdev->novr++; // surfaced to the receiver by the caller
+        fprintf(stderr, "sdev: buffer overflown (drop %.1fms)\n",
+            (double)bsize / sdev->ssize / sdev->rate * 1e3);
         sdev->rp = wp;
         return 0;
     } else if (bsize < size) {

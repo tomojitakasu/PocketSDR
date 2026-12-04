@@ -22,6 +22,8 @@
 //                   pseudoranges (e.g. IF data lost upstream of the host ring
 //                   or a signal simulator restart)
 //  2026-11-09  1.7  exclude the channels out of lock from the epoch seeding
+//  2026-11-24  1.8  add receiver option -PVT_RFCH=<ch> to use the L1
+//                   observation data of a single RF CH for PVT
 //
 #include "pocket_sdr.h"
 
@@ -1161,11 +1163,14 @@ static void update_sol(sdr_pvt_t *pvt)
     obsd_t obs[MAXSAT];
     int mask[MAXSAT] = {0}, nobs = 0;
     char msg[128] = "";
-    
+    const char *p = pvt->rcv ? strstr(pvt->rcv->opt, "-PVT_RFCH=") : NULL;
+    int rfch = p ? atoi(p + 10) : 0; // option -PVT_RFCH=<ch> (0: all RF CHs)
+
     // delete duplicated L1 obs data
     for (int i = 0; i < pvt->obs->n && nobs < MAXSAT; i++) {
         int sat = pvt->obs->data[i].sat;
         if (pvt->obs->data[i].P[0] == 0.0 || mask[sat-1]) continue;
+        if (rfch > 0 && pvt->obs->data[i].rcv != rfch) continue;
         obs[nobs++] = pvt->obs->data[i];
         mask[sat-1] = 1;
     }

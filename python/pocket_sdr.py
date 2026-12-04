@@ -107,6 +107,9 @@ else: # Linux or Raspberry Pi OS
     #FONT = ('Ubuntu', 'Ubuntu Mono')
     FONT_SIZE = (9, 9)
 
+# override the library path (to use a library with a receiver extension)
+LIBSDR = os.environ.get('POCKET_SDR_LIB', LIBSDR)
+
 # load external library
 try:
     libsdr = cdll.LoadLibrary(LIBSDR)
@@ -201,6 +204,8 @@ def rcv_opt_str(sys_opt, inp_opt, sig_opt, array_opt):
         if array_opt.aj_ch.get() != 'NONE':
             opt += ' -AJ=%s:%s' % (array_opt.aj_ch.get(),
                 array_opt.aj_ref.get())
+    if sys_opt.pvt_rfch.get() != 'ALL':
+        opt += ' -PVT_RFCH=%s' % (sys_opt.pvt_rfch.get())
     return opt
 
 # get output stream types and paths ---------------------------------------------

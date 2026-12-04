@@ -126,11 +126,11 @@ static int8_t carr_6I[64] = {0}, carr_6Q[64] = {0}; // carrier of 64 phases
 static fftwf_plan fftw_plans[MAX_FFTW_PLAN][2] = {{0}}; // FFTW plan buffer
 static int fftw_size[MAX_FFTW_PLAN] = {0}; // FFTW plan sizes
 static int log_lvl = 3;            // log level
-static const char *log_types[] = { // log types
+static const char *log_types[] = { // log types ($AJ,$AJW: receiver extension)
     "$TIME,", "$POS,", "$ATT,", "$OBS,", "$NAV,", "$SAT,", "$CH,", "$EPH,",
-    "$ALM,", "$LOG,", "$SENS,", NULL
+    "$ALM,", "$LOG,", "$SENS,", "$AJ,", "$AJW,", NULL
 };
-static int log_mask[16] = {1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1}; // log mask
+static int log_mask[16] = {1, 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1}; // log mask
 static stream_t *log_strs[SDR_MAX_STR] = {NULL}; // registered log streams
 static stream_t *log_str_own = NULL; // log stream owned by sdr_log_open()
 static char log_buff[MAX_LOG_BUFF]; // log buffer

@@ -34,6 +34,8 @@
 //  2026-11-04  1.25 add skipped raw data byte count to sdr_dev_t
 //  2026-11-05  1.26 add epoch resync state to sdr_pvt_t
 //  2026-11-14  1.27 add 2nd candidate symbols and reliabilities to sdr_nav_t
+//  2026-11-24  1.28 add receiver extension type and APIs (sdr_ext.c)
+//                   add SoapySDR device overflow counts to sdr_sdev_t
 //
 #ifndef POCKET_SDR_H
 #define POCKET_SDR_H
@@ -57,7 +59,7 @@ extern "C" {
 
 // constants and macros ------------------------------------------------------
 #define SDR_LIB_NAME   "Pocket SDR" // library name
-#define SDR_LIB_VER    "0.22"   // library version
+#define SDR_LIB_VER    "0.23b"  // library version
 #define SDR_MAX_RFCH   8        // max number of RF channels
 #define SDR_MAX_SDEV   8        // max number of SoapySDR devices
 #define SDR_MAX_ARCH   8        // max number of array channels
@@ -207,6 +209,7 @@ typedef struct sdr_sdev_tag {   // SoapySDR device type
     sdr_sdev_th_t th[SDR_MAX_SDEV]; // sampling thread parameters
     sdr_thread_t thread[SDR_MAX_SDEV]; // reading sampling threads
     sdr_mutex_t mtx;            // lock flag
+    int novr, nuhd;             // numbers of ring and UHD buffer overflows
 } sdr_sdev_t;
 
 typedef struct {                // signal acquisition type
@@ -218,6 +221,7 @@ typedef struct {                // signal acquisition type
     int fd_ext_n;               // number of Doppler bins for fd_ext (0=3)
     float *P_sum;               // sum of correlation powers
     int n_sum;                  // number of sum
+    double stat;                // last acquisition decision statistic
 } sdr_acq_t;
 
 typedef struct {                // signal tracking type
@@ -389,7 +393,7 @@ typedef struct {                // SDR antenna array type
 } sdr_array_t;
 
 #define SDR_WEB_MAX_SIG 64      // max signal entries in Web UI configuration
-#define SDR_WEB_N_LOG  11       // number of receiver log types
+#define SDR_WEB_N_LOG  13       // number of receiver log types (+$AJ,$AJW)
 #define SDR_WEB_N_SYS   7       // number of satellite systems in Web UI
 
 typedef struct {                // Web UI receiver configuration type
@@ -452,7 +456,26 @@ typedef struct sdr_rcv_tag {    // SDR receiver type
     int fast_acq;               // fast acquisition flag (0:off, 1:on)
     sdr_thread_t thread;        // SDR receiver thread
     sdr_mutex_t mtx;            // lock flag
+    void *ext;                  // receiver extension state (NULL if none)
 } sdr_rcv_t;
+
+typedef struct {                // SDR receiver extension type
+    const char *name;           // extension name
+    void (*rcv_new  )(sdr_rcv_t *rcv, const char *opt); // receiver generated
+    void (*rcv_free )(sdr_rcv_t *rcv);                  // receiver freed
+    void (*rcv_start)(sdr_rcv_t *rcv);                  // receiver started
+    void (*rcv_stop )(sdr_rcv_t *rcv);                  // receiver stopped
+    void (*buff_upd )(sdr_rcv_t *rcv, const uint8_t *raw, int base);
+                                // raw IF data of a cycle read
+    void (*buff_comb)(sdr_rcv_t *rcv, const uint8_t *raw, int base);
+                                // rewrite array CH IF data of a cycle
+    int  (*arch_hold)(const sdr_rcv_t *rcv, int m);
+                                // test the extension holds array CH weights
+    int  (*arch_ovrd)(const sdr_rcv_t *rcv, int m);
+                                // test buff_comb() rewrites array CH IF data
+    void (*out_log  )(sdr_rcv_t *rcv, double time); // output log of a window
+    int  (*srch_ena )(const sdr_rcv_t *rcv); // test signal search enabled
+} sdr_ext_t;
 
 // function prototypes -------------------------------------------------------
 
@@ -650,6 +673,8 @@ void sdr_arch_set_beam(sdr_arch_t *arch, const sdr_rcv_t *rcv, double az,
     double el, double scale);
 void sdr_arch_get_beam(const sdr_arch_t *arch, double *az, double *el);
 void sdr_arch_combine(const sdr_arch_t *arch, const sdr_rcv_t *rcv, int base);
+int sdr_arch_is_l1_ch(const sdr_rcv_t *rcv, int i);
+void sdr_arch_build_lut(sdr_arch_t *arch, int nrfch);
 
 // receiver array wrappers
 int sdr_rcv_array_ant_pos(sdr_rcv_t *rcv, const double *ant_pos,
@@ -718,6 +743,20 @@ void sdr_web_set_cfg(sdr_web_t *web, const sdr_web_cfg_t *cfg,
 int sdr_web_load_cfg(sdr_web_t *web);
 int sdr_web_start_rcv(sdr_web_t *web);
 sdr_rcv_t *sdr_web_stop(sdr_web_t *web);
+
+// sdr_ext.c
+void sdr_ext_register(const sdr_ext_t *ext);
+const sdr_ext_t *sdr_ext_get(void);
+void sdr_ext_rcv_new(sdr_rcv_t *rcv, const char *opt);
+void sdr_ext_rcv_free(sdr_rcv_t *rcv);
+void sdr_ext_rcv_start(sdr_rcv_t *rcv);
+void sdr_ext_rcv_stop(sdr_rcv_t *rcv);
+void sdr_ext_buff_upd(sdr_rcv_t *rcv, const uint8_t *raw, int base);
+void sdr_ext_buff_comb(sdr_rcv_t *rcv, const uint8_t *raw, int base);
+int sdr_ext_arch_hold(const sdr_rcv_t *rcv, int m);
+int sdr_ext_arch_ovrd(const sdr_rcv_t *rcv, int m);
+void sdr_ext_out_log(sdr_rcv_t *rcv, double time);
+int sdr_ext_srch_ena(const sdr_rcv_t *rcv);
 
 #ifdef __cplusplus
 }

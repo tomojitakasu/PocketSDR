@@ -7,6 +7,8 @@
 //  History:
 //  2026-04-17  1.0  new
 //  2026-04-25  1.1  switch from batch LS to per-epoch EKF
+//  2026-11-24  1.2  add sdr_arch_is_l1_ch() and sdr_arch_build_lut() for
+//                   receiver extensions, keep array CH weights held by one
 //
 #include "pocket_sdr.h"
 
@@ -503,8 +505,9 @@ void sdr_arch_set_beam(sdr_arch_t *arch, const sdr_rcv_t *rcv, double az,
 {
     arch->az = az;
     arch->el = el;
+    if (sdr_ext_arch_hold(rcv, (int)(arch - rcv->arch))) return; // ext weights
     const sdr_array_t *array = rcv->array;
-    
+
     int nant = 0; // effective antenna count
     if (array && scale > 0.0) {
         for (int i = 0; i < rcv->nrfch; i++) {
@@ -577,3 +580,15 @@ void sdr_arch_combine(const sdr_arch_t *arch, const sdr_rcv_t *rcv, int base)
     }
 }
 
+
+// test if RF CH is tunable to the array frequency (L1) ------------------------
+int sdr_arch_is_l1_ch(const sdr_rcv_t *rcv, int i)
+{
+    return is_l1_ch(rcv, i);
+}
+
+// build LUT of array CH for weight multiplication -----------------------------
+void sdr_arch_build_lut(sdr_arch_t *arch, int nrfch)
+{
+    build_lut(arch, nrfch);
+}

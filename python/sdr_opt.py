@@ -256,7 +256,8 @@ def inp_opt_new(opt_p=None):
 # generate output option variables ---------------------------------------------
 def out_opt_new(opt_p=None):
     opt = Obj()
-    opt.log = ('TIME', 'POS', 'ATT', 'OBS', 'NAV', 'SAT', 'CH', 'EPH', 'ALM', 'LOG', 'SENS')
+    opt.log = ('TIME', 'POS', 'ATT', 'OBS', 'NAV', 'SAT', 'CH', 'EPH', 'ALM',
+        'LOG', 'SENS', 'AJ', 'AJW')
     opt.path_ena = [IntVar() for i in range(MAX_STR)]
     opt.str_type = [StringVar() for i in range(MAX_STR)]
     opt.path = [StringVar() for i in range(MAX_STR)]
@@ -316,6 +317,7 @@ def sys_opt_new(opt_p=None):
     opt.epoch = StringVar()
     opt.lag_epoch = StringVar()
     opt.el_mask = StringVar()
+    opt.pvt_rfch = StringVar()
     opt.acq_mode = StringVar()
     opt.sp_corr = StringVar()
     opt.t_acq = StringVar()
@@ -340,6 +342,7 @@ def sys_opt_new(opt_p=None):
         opt.epoch.set(opt_p.epoch.get())
         opt.lag_epoch.set(opt_p.lag_epoch.get())
         opt.el_mask.set(opt_p.el_mask.get())
+        opt.pvt_rfch.set(opt_p.pvt_rfch.get())
         opt.acq_mode.set(opt_p.acq_mode.get())
         opt.sp_corr.set(opt_p.sp_corr.get())
         opt.t_acq.set(opt_p.t_acq.get())
@@ -364,6 +367,7 @@ def sys_opt_new(opt_p=None):
         opt.epoch.set('1.0')
         opt.lag_epoch.set('0.8')
         opt.el_mask.set('15')
+        opt.pvt_rfch.set('ALL')
         opt.acq_mode.set('Full')
         opt.sp_corr.set('0.25')
         opt.t_acq.set('0.02')
@@ -395,12 +399,16 @@ def sys_opt_set_default(opt):
 def array_opt_new(opt_p=None):
     opt = Obj()
     opt.no_array = StringVar()
+    opt.aj_ch = StringVar()
+    opt.aj_ref = StringVar()
     opt.ena_ele = [IntVar() for i in range(MAX_RFCH)]
     opt.posx = [StringVar() for i in range(MAX_RFCH)]
     opt.posy = [StringVar() for i in range(MAX_RFCH)]
     opt.posz = [StringVar() for i in range(MAX_RFCH)]
     if opt_p != None:
         opt.no_array.set(opt_p.no_array.get())
+        opt.aj_ch.set(opt_p.aj_ch.get())
+        opt.aj_ref.set(opt_p.aj_ref.get())
         for i in range(MAX_RFCH):
             opt.ena_ele[i].set(opt_p.ena_ele[i].get())
             opt.posx[i].set(opt_p.posx[i].get())
@@ -408,6 +416,8 @@ def array_opt_new(opt_p=None):
             opt.posz[i].set(opt_p.posz[i].get())
     else:
         opt.no_array.set('0')
+        opt.aj_ch.set('NONE')
+        opt.aj_ref.set('1')
         for i in range(MAX_RFCH):
             opt.ena_ele[i].set(0)
             opt.posx[i].set('0.0000')
@@ -797,10 +807,10 @@ def sys_opt_dlg(root, opt, readonly=0):
         'C/N0 Thres for Assisted Acq (dB-Hz)', 'C/N0 Thres for Lost (dB-Hz)',
         'Bump Jump for BOC Modulation', 'Signal Acquisition Mode',
         'Max Code Len for Direct Acq (ms)', 'Carrier Lock Threshold (PLI)',
-        'Lost Decision Count (windows)')
+        'Lost Decision Count (windows)', 'RF CH for PVT')
     opt_new = sys_opt_new(opt)
     title = 'System Options'
-    dlg = modal_dlg_new(root, 660, 500, title)
+    dlg = modal_dlg_new(root, 660, 527, title)
     ttk.Button(dlg.btns, width=12, padding=(2, 2), text='Set Default',
         command=lambda: sys_opt_set_default(opt_new)).pack(side=LEFT, padx=1)
     panel1 = Frame(dlg.panel, bg=BG_COLOR, relief=GROOVE, borderwidth=2)
@@ -811,6 +821,8 @@ def sys_opt_dlg(root, opt, readonly=0):
         var=opt_new.lag_epoch, width=7)
     sel_panel_new(panel1, labels[2], sels=('5', '10', '15', '20', '25', '30'),
         var=opt_new.el_mask, width=7)
+    sel_panel_new(panel1, labels[21], sels=['ALL'] + ['%d' % (i + 1)
+        for i in range(MAX_RFCH * 2)], var=opt_new.pvt_rfch, width=7)
     panel2 = Frame(dlg.panel, bg=BG_COLOR, relief=GROOVE, borderwidth=2)
     panel2.pack(fill=X, pady=2, ipady=1)
     panel2a = Frame(panel2, bg=BG_COLOR)
@@ -866,9 +878,15 @@ def sys_opt_dlg(root, opt, readonly=0):
 def array_opt_dlg(root, opt, geom_load=None, geom_save=None, readonly=0):
     opt_new = array_opt_new(opt)
     title = 'Array Options'
-    dlg = modal_dlg_new(root, 420, 590, title)
+    dlg = modal_dlg_new(root, 420, 644, title)
     sel_panel_new(dlg.panel, 'Number of Array CH',
         sels=['%d' % n for n in range(9)], var=opt_new.no_array, width=8)
+    sel_panel_new(dlg.panel, 'Anti-Jamming (PI) Array CH',
+        sels=['NONE'] + ['%d' % (MAX_RFCH + n + 1) for n in range(8)],
+        var=opt_new.aj_ch, width=8)
+    sel_panel_new(dlg.panel, 'PI Reference RF CH',
+        sels=['%d' % (n + 1) for n in range(MAX_RFCH)], var=opt_new.aj_ref,
+        width=8)
     w, h, r = 380, 220, 0.135
     plot = plt.plot_new(dlg.panel, w, h, margin=(0, 0, 0, 0),
         xlim=(-r * w / h, r * w / h), ylim=(-r, r))

@@ -28,6 +28,8 @@
 //                   -log and -raw options
 //  2026-08-02  1.12 add -arch and -geom options for antenna array
 //  2026-08-07  1.13 close the SDR device on console close for Windows
+//  2026-11-24  1.14 add -pvtch option and -rcvopt option to pass receiver
+//                   options through to a receiver extension
 //
 #include <math.h>
 #include <signal.h>
@@ -57,7 +59,7 @@ static const char *usage_text[] = {
     "       [-driver name] [-gain gain] [-bw bw] [-gpio val] [-EXT_CLOCK]",
     "       [-NO_SYNC] [-fd dopp] [-log path] [-nmea path] [-rtcm path]",
     "       [-raw path] ... [-opt file] [-arch nch] [-geom file]",
-    "       [-sens name[,...]] [file]",
+    "       [-pvtch ch] [-rcvopt opts] [-sens name[,...]] [file]",
     NULL
 };
 
@@ -304,6 +306,14 @@ int main(int argc, char **argv)
                 atoi(argv[++i]));
         } else if (!strcmp(argv[i], "-geom") && i + 1 < argc) {
             geom_file = argv[++i];
+        } else if (!strcmp(argv[i], "-pvtch") && i + 1 < argc) {
+            size_t len = strlen(rfch_opt);
+            snprintf(rfch_opt + len, sizeof(rfch_opt) - len, " -PVT_RFCH=%d",
+                atoi(argv[++i]));
+        } else if (!strcmp(argv[i], "-rcvopt") && i + 1 < argc) {
+            size_t len = strlen(rfch_opt); // pass through to receiver options
+            snprintf(rfch_opt + len, sizeof(rfch_opt) - len, " %s",
+                argv[++i]);
         } else if (!strcmp(argv[i], "-sens") && i + 1 < argc) {
             size_t len = strlen(rfch_opt);
             snprintf(rfch_opt + len, sizeof(rfch_opt) - len, " -SENS=%s",

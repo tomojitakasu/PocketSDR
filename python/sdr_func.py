@@ -35,6 +35,7 @@ elif 'macOS' in env:
     lib = dir + '/../lib/macos/libsdr.so'
 else: # linux or Raspberry PI OS
     lib = dir + '/../lib/linux/libsdr.so'
+lib = os.environ.get('POCKET_SDR_LIB', lib) # override the library path
 try:
     libsdr = cdll.LoadLibrary(lib)
 except:

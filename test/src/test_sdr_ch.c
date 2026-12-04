@@ -8,6 +8,7 @@
 extern double sdr_t_acq;
 extern double sdr_t_acq_ext;
 extern double sdr_t_coh;
+extern double sdr_thres_cn0_l, sdr_thres_cn0_ext;
 
 // pack signed I/Q values into sdr_cpx8_t --------------------------------------
 static sdr_cpx8_t pack_cpx8(int re, int im)
@@ -226,6 +227,35 @@ static void test_sdr_ch_update_assisted_search_api(void)
     sdr_ch_free(ch);
 }
 
+// Check fixed 20 ms L6 acquisition independently of common dwell settings.
+static void test_sdr_ch_l6_acq_fixed_dwell(void)
+{
+    static const char *sigs[] = {"L6D", "L6E", "L1CA"};
+    double old_normal = sdr_t_acq, old_assisted = sdr_t_acq_ext;
+    sdr_t_acq = 0.100;
+    sdr_t_acq_ext = 0.004;
+    for (int i = 0; i < 3; i++) {
+        for (int assisted = 0; assisted < 2; assisted++) {
+            sdr_ch_t *ch = sdr_ch_new(sigs[i], i == 0 ? 199 : i == 1 ? 209 : 1,
+                4e6, 0.0);
+            sdr_buff_t *buff = new_zero_buff(ch->N * 2);
+            ch->acq->fd_ext_valid = assisted;
+            ch->acq->fd_ext_n = 1;
+            ch->state = SDR_STATE_SRCH;
+            for (int k = 0; k < (i < 2 ? 5 : 1); k++) {
+                sdr_ch_update(ch, k*ch->T, buff, 0);
+                TEST_ASSERT_EQ_INT(i < 2 && k == 4 ? SDR_STATE_IDLE : SDR_STATE_SRCH, ch->state);
+                TEST_ASSERT_EQ_INT(i < 2 && k == 4 ? 0 : k+1, ch->acq->n_sum);
+            }
+            TEST_ASSERT_TRUE(i < 2 ? ch->acq->P_sum == NULL : ch->acq->P_sum != NULL);
+            sdr_buff_free(buff);
+            sdr_ch_free(ch);
+        }
+    }
+    sdr_t_acq = old_normal;
+    sdr_t_acq_ext = old_assisted;
+}
+
 // test sdr_ch_update() in LOCK state ------------------------------------------
 static void test_sdr_ch_update_lock_api(void)
 {
@@ -351,6 +381,47 @@ static void test_sdr_ch_update_l6_csk(void)
     test_ch_update_l6_csk("L6E", 204);
 }
 
+// Acquire changing CSK shifts across the cyclic code-phase boundary.
+static void test_sdr_ch_csk_acquisition(void)
+{
+    const char *sigs[] = {"L6D", "L6E"};
+    const int shifts[] = {0, 255, 37, 188, 64, 129, 7};
+    double old_normal = sdr_thres_cn0_l, old_assisted = sdr_thres_cn0_ext;
+    sdr_thres_cn0_l = sdr_thres_cn0_ext = 1e6;
+    for (int s = 0; s < 2; s++) {
+        sdr_ch_t *ch = sdr_ch_new(sigs[s], s ? 204 : 194, 12e6, 0.0);
+        sdr_buff_t *buff = new_zero_buff(ch->N * 8);
+        int offset = ch->N - 100;
+        uint32_t rng = 12345;
+        for (int i = offset; i < buff->N; i++) {
+            int symbol = (i-offset)/ch->N;
+            if (symbol > 6) symbol = 6;
+            int slot = (int)((double)((i-offset)%ch->N)*ch->len_code/ch->N);
+            int code_ix = (slot - 2*shifts[symbol] + ch->len_code)%ch->len_code;
+            rng = 1664525*rng + 1013904223;
+            int noise = (int)((rng>>24)%3)-1;
+            buff->data[i] = pack_cpx8(3*ch->code[code_ix]+noise, noise);
+        }
+        ch->acq->fd_ext_valid = s;
+        ch->acq->fd_ext_n = 1;
+        ch->state = SDR_STATE_SRCH;
+        for (int k = 0; k < 5; k++) {
+            sdr_ch_update(ch, k*ch->T, buff, k*ch->N);
+            TEST_ASSERT_EQ_INT(k < 4 ? SDR_STATE_SRCH : SDR_STATE_LOCK, ch->state);
+        }
+        double error = ch->coff-offset/ch->fs;
+        error -= floor(error/ch->T+.5)*ch->T;
+        TEST_ASSERT_TRUE(fabs(error) < 260*ch->T/10230);
+        TEST_ASSERT_TRUE(ch->acq->stat >= 22.75);
+        TEST_ASSERT_EQ_INT(0, ch->acq->n_sum);
+        TEST_ASSERT_TRUE(ch->acq->P_sum == NULL);
+        sdr_buff_free(buff);
+        sdr_ch_free(ch);
+    }
+    sdr_thres_cn0_l = old_normal;
+    sdr_thres_cn0_ext = old_assisted;
+}
+
 // main ------------------------------------------------------------------------
 int main(void)
 {
@@ -363,9 +434,11 @@ int main(void)
     TEST_RUN(test_sdr_ch_update_idle_api);
     TEST_RUN(test_sdr_ch_update_search_api);
     TEST_RUN(test_sdr_ch_update_assisted_search_api);
+    TEST_RUN(test_sdr_ch_l6_acq_fixed_dwell);
     TEST_RUN(test_sdr_ch_update_lock_api);
     TEST_RUN(test_sdr_ch_update_pilot_coherent_api);
     TEST_RUN(test_sdr_ch_update_l6_csk);
+    TEST_RUN(test_sdr_ch_csk_acquisition);
 
     return 0;
 }

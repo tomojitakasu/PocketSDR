@@ -43,6 +43,10 @@
 //  2026-11-04  1.18 zero-fill the IF data lost by a device buffer overflow to
 //                   keep the receiver time consistent with the device sample
 //                   count (the PVT recovers after the overflow)
+//  2026-11-24  1.19 add the receiver extension points (sdr_ext.c)
+//                   read the device sensors on a sampler thread, not on the
+//                   receiver thread which has to keep draining the device
+//                   log the SoapySDR device buffer overflows in-band
 //
 #include "pocket_sdr.h"
 #ifdef __linux__
@@ -808,6 +812,7 @@ sdr_rcv_t *sdr_rcv_new(const char **sigs, const int *prns, int n, int fmt,
                 rcv->arch[m].scale);
         }
     }
+    sdr_ext_rcv_new(rcv, opt); // notify the receiver extension
     return rcv;
 }
 
@@ -840,6 +845,7 @@ void sdr_rcv_free(sdr_rcv_t *rcv)
     }
     rcv->narch = 0;
     if (rcv->array) sdr_array_free(rcv->array);
+    sdr_ext_rcv_free(rcv); // notify the receiver extension
     sdr_free(rcv);
 }
 
@@ -865,14 +871,21 @@ static int read_data(sdr_rcv_t *rcv, uint8_t *raw, int N, int *nskip)
                 "ZERO-FILLED)", rcv->ix * SDR_CYC, "", 0, *nskip * SDR_CYC);
         }
     } else if (rcv->dev == SDR_DEV_SOAPY) { // SoapySDR device
+        sdr_sdev_t *sdev = (sdr_sdev_t *)rcv->dp;
+        int novr = sdev->novr, nuhd = sdev->nuhd;
         uint8_t *buff[SDR_MAX_RFCH];
         int n, np = num_plane(rcv), psize = N / np;
         for (int i = 0; i < np; i++) {
             buff[i] = raw + (size_t)i * psize;
         }
-        while ((n = sdr_sdev_read((sdr_sdev_t *)rcv->dp, buff, psize)) == 0) {
+        while ((n = sdr_sdev_read(sdev, buff, psize)) == 0) {
             if (!rcv->state) return 0;
             sdr_sleep_msec(1);
+        }
+        if (sdev->novr > novr || sdev->nuhd > nuhd) {
+            sdr_log(3, "$LOG,%.3f,%s,%d,SDEV BUFFER OVERFLOW (ring=%d uhd=%d "
+                "IF DATA DISCARDED)", rcv->ix * SDR_CYC, "", 0,
+                sdev->novr - novr, sdev->nuhd - nuhd);
         }
         if (n < 0) return 0;
     } else { // SDR_DEV_STR
@@ -1050,11 +1063,14 @@ static void write_buff(sdr_rcv_t *rcv, const uint8_t *raw, int64_t ix)
     }
     // combine RF CH IF data into array CH IF data (multi-CH inputs)
     if (rcv->nrfch >= 2) {
+        sdr_ext_buff_upd(rcv, raw, base); // notify the receiver extension
         sdr_mutex_lock(&rcv->mtx);
         for (int m = 0; m < rcv->narch; m++) {
+            if (sdr_ext_arch_ovrd(rcv, m)) continue; // rewritten below
             sdr_arch_combine(rcv->arch + m, rcv, base);
         }
         sdr_mutex_unlock(&rcv->mtx);
+        sdr_ext_buff_comb(rcv, raw, base); // rewrite array CH IF data
     }
     set_buff_ix(rcv, ix); // update IF data buffer write pointer
 }
@@ -1074,6 +1090,11 @@ static void write_gap_buff(sdr_rcv_t *rcv, int64_t ix)
     if (rcv->nrfch >= 2) {
         sdr_mutex_lock(&rcv->mtx);
         for (int m = 0; m < rcv->narch; m++) {
+            if (sdr_ext_arch_ovrd(rcv, m)) { // zero-fill the extension output
+                memset(rcv->buff[rcv->nrfch+m]->data + base, 0,
+                    sizeof(sdr_cpx8_t) * rcv->N);
+                continue;
+            }
             sdr_arch_combine(rcv->arch + m, rcv, base);
         }
         sdr_mutex_unlock(&rcv->mtx);
@@ -1487,25 +1508,101 @@ static void update_srch_ch(sdr_rcv_t *rcv)
     update_srch_norm(rcv, anchor, n_anchor);
 }
 
-// output sensor log -----------------------------------------------------------
-static void out_log_sens(sdr_rcv_t *rcv, double time)
+// device sensor sampler -------------------------------------------------------
+//   A sensor read of a SoapySDR device is a control transaction over USB which
+//   can block for a long time if the device control path wedges. It must not
+//   run on the receiver thread, which has to keep draining the device buffer,
+//   so a sampler thread does the reads and caches the values and
+//   out_log_sens() only emits the cache.
+#define SENS_MAX   8            // max sensor names cached
+#define SENS_SAMP  1000         // sensor sampling interval (ms)
+
+static sdr_mutex_t sens_mtx;                    // guards the cached values
+static sdr_thread_t sens_th;                    // sampler thread
+static int sens_run = 0;                        // sampler thread running
+static int sens_nname = 0;                      // number of sensor names
+static char sens_names[SENS_MAX][32];           // sensor names (-SENS=)
+static double sens_val[SDR_MAX_RFCH][SENS_MAX]; // cached sensor values
+static int sens_vld[SDR_MAX_RFCH][SENS_MAX];    // cached value valid flags
+
+// parse receiver option -SENS=<name>[,...] (default "temp") -------------------
+static int sens_parse(const sdr_rcv_t *rcv)
 {
     const char *p = strstr(rcv->opt, "-SENS=");
     char names[256], *q, *r;
-    double value;
-    
+    int n = 0;
+
     snprintf(names, sizeof(names), "%.255s", p ? p + 6 : "temp");
     if ((q = strchr(names, ' '))) *q = '\0';
-    
-    for (q = names; *q; q = r) {
-        if ((r = strchr(q, ','))) {
-            *r++ = '\0';
-        } else {
-            r = q + strlen(q);
+
+    for (q = names; *q && n < SENS_MAX; q = r) {
+        if ((r = strchr(q, ','))) *r++ = '\0'; else r = q + strlen(q);
+        snprintf(sens_names[n], sizeof(sens_names[n]), "%.31s", q);
+        n++;
+    }
+    return n;
+}
+
+// sampler thread to read the device sensors -----------------------------------
+static void *sens_thread(void *arg)
+{
+    sdr_rcv_t *rcv = (sdr_rcv_t *)arg;
+
+    while (sens_run && rcv->state) {
+        for (int i = 1; i <= rcv->nrfch && sens_run && rcv->state; i++) {
+            for (int j = 0; j < sens_nname; j++) {
+                double v = 0.0;
+                int ok = sdr_rcv_rfch_sensor(rcv, i, sens_names[j], &v);
+                sdr_mutex_lock(&sens_mtx);
+                sens_vld[i-1][j] = ok;
+                if (ok) sens_val[i-1][j] = v;
+                sdr_mutex_unlock(&sens_mtx);
+            }
         }
+        for (int k = 0; k < SENS_SAMP / 100 && sens_run && rcv->state; k++) {
+            sdr_sleep_msec(100);
+        }
+    }
+    return NULL;
+}
+
+// start sensor sampler thread (SoapySDR devices only) -------------------------
+static void sens_start(sdr_rcv_t *rcv)
+{
+    if (sens_run || rcv->dev != SDR_DEV_SOAPY) return;
+    if ((sens_nname = sens_parse(rcv)) <= 0) return;
+
+    for (int i = 0; i < SDR_MAX_RFCH; i++) {
+        for (int j = 0; j < SENS_MAX; j++) sens_vld[i][j] = 0;
+    }
+    sdr_mutex_init(&sens_mtx);
+    sens_run = 1;
+    if (!sdr_thread_create(&sens_th, sens_thread, rcv)) sens_run = 0;
+}
+
+// stop sensor sampler (not joined: a wedged read must not hang the shutdown) --
+static void sens_stop(void)
+{
+    if (!sens_run) return;
+    sens_run = 0;
+    sdr_sleep_msec(200); // let the sampler finish its current read and exit
+}
+
+// output sensor log (from the sampler cache, never a blocking read here) ------
+static void out_log_sens(sdr_rcv_t *rcv, double time)
+{
+    if (!sens_run) return;
+
+    for (int j = 0; j < sens_nname; j++) {
         for (int i = 1; i <= rcv->nrfch; i++) {
-            if (sdr_rcv_rfch_sensor(rcv, i, q, &value)) {
-                sdr_log(3, "$SENS,%.3f,%d,%s,%.6g", time, i, q, value);
+            double v;
+            int ok;
+            sdr_mutex_lock(&sens_mtx);
+            ok = sens_vld[i-1][j];
+            v = sens_val[i-1][j];
+            sdr_mutex_unlock(&sens_mtx);
+            if (ok) {
+                sdr_log(3, "$SENS,%.3f,%d,%s,%.6g", time, i, sens_names[j], v);
             }
         }
     }
@@ -1553,13 +1650,15 @@ static void *rcv_thread(void *arg)
         rcv->state = 0;
     }
     rcv->stats.sum = 0.0;
-    
+    if (rcv->state) sens_start(rcv); // sensor reads off the receiver thread
+
     for (int64_t ix = 0; rcv->state; ix++) {
         if (ix % LOG_CYC == 0) {
             update_buff_use(rcv);
             tick_r = update_data_rate(rcv, tick_r, sum_size);
             sum_size = 0;
             out_log_time(ix * SDR_CYC);
+            sdr_ext_out_log(rcv, ix * SDR_CYC); // extension log
         }
         // read raw IF data
         if (!(size = read_data(rcv, raw, nraw, &nskip))) {
@@ -1584,9 +1683,9 @@ static void *rcv_thread(void *arg)
         rcv->stats.sum += sdr_rcv_write_str(rcv, SDR_STR_IFDATA, raw, size) *
             1e-6;
         
-        // update signal search channel
-        update_srch_ch(rcv);
-        
+        // update signal search channel (gated by the receiver extension)
+        if (sdr_ext_srch_ena(rcv)) update_srch_ch(rcv);
+
         // update PVT solution
         sdr_pvt_udsol(rcv->pvt, ix);
         
@@ -1604,6 +1703,8 @@ static void *rcv_thread(void *arg)
             sdr_sleep_msec((int)(ix - (sdr_get_tick() - tick) * rcv->tscale));
         }
     }
+    sens_stop(); // stop the sensor sampler before stopping the device
+    sdr_ext_rcv_stop(rcv); // notify the receiver extension
     if (rcv->dev == SDR_DEV_USB) {
         sdr_dev_stop((sdr_dev_t *)rcv->dp);
     } else if (rcv->dev == SDR_DEV_SOAPY) {
@@ -1704,6 +1805,7 @@ int sdr_rcv_start(sdr_rcv_t *rcv, int dev, void *dp, const int *types,
     rcv->pvt = sdr_pvt_new(rcv);
     rcv->start_time = start_time;
     write_raw_tag_file(rcv);
+    sdr_ext_rcv_start(rcv); // notify the receiver extension
     rcv->state = 1;
     if (!sdr_thread_create(&rcv->thread, rcv_thread, rcv)) {
         rcv->state = 0;

@@ -81,6 +81,10 @@
 #define CSK_NFFT   10800    // L6 CSK chip-domain FFT size (>= 10230 + 2 * CSK_WIN)
 #define CSK_N_COH  8        // L6 CSK phase reference length (symbols)
 #define CSK_TH_COH 0.6      // L6 CSK phase coherence threshold
+#define CSK_ACQ_Q  4        // acquisition phase samples per code chip
+#define CSK_ACQ_L  10230    // acquisition code length (chips)
+#define T_ACQ_L6   0.020    // L6 CSK-aware noncoherent integration time (s)
+#define THRES_ACQ_L6 22.75  // L6 CSK-aware acquisition statistic threshold
 
 #define DPI        (2.0 * PI)
 #define SQR(x)     ((x) * (x))
@@ -592,6 +596,50 @@ static void start_track(sdr_ch_t *ch, double time, double fd, double coff,
     sdr_nav_init(ch->nav);
 }
 
+// Accumulate maxima over all CSK shifts at each common code-phase hypothesis.
+static void csk_acq_sum(const float *power, int N, int nfreq, float *sum)
+{
+    int L = CSK_ACQ_L, Q = CSK_ACQ_Q, M = L + 255;
+    float *values = (float *)sdr_malloc(sizeof(float) * M);
+    int *queue = (int *)sdr_malloc(sizeof(int) * M);
+    for (int f = 0; f < nfreq; f++) {
+        const float *p = power + f * 2 * N;
+        for (int r = 0; r < Q; r++) {
+            int head = 0, tail = 0;
+            for (int i = 0; i < M; i++) {
+                int k = i - 255, chip = (k + L) % L;
+                double x = (chip * Q + r) * (double)N / (L * Q);
+                int j = (int)x;
+                values[i] = (float)(p[j] + (p[(j+1)%N] - p[j]) * (x-j));
+                while (head < tail && queue[head] <= i - 256) head++;
+                while (head < tail && values[queue[tail-1]] <= values[i]) tail--;
+                queue[tail++] = i;
+                if (k >= 0) sum[f*L*Q + k*Q+r] += values[queue[head]];
+            }
+        }
+    }
+    sdr_free(queue);
+    sdr_free(values);
+}
+
+// Recover the latest correlation peak inside the winning CSK shift interval.
+static int csk_acq_peak(const float *power, int N, int grid)
+{
+    double best = -1.0;
+    int peak = 0, M = CSK_ACQ_L * CSK_ACQ_Q;
+    for (int s = 0; s < 256; s++) {
+        int k = (grid - s * CSK_ACQ_Q + M) % M;
+        int center = (int)floor(k * (double)N / M + 0.5);
+        for (int d = -1; d <= 1; d++) {
+            int j = (center + d + N) % N;
+            if (power[j] <= best) continue;
+            best = power[j];
+            peak = j;
+        }
+    }
+    return peak;
+}
+
 // search signal ---------------------------------------------------------------
 static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     int ix)
@@ -600,6 +648,8 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     float *fd_ext_bins = NULL;
     int assisted = ch->acq->fd_ext_valid;
     int n = ch->acq->len_fds;
+    int csk = !strcmp(ch->sig, "L6D") || !strcmp(ch->sig, "L6E");
+    int nc = CSK_ACQ_L * CSK_ACQ_Q;
     
     if (assisted) { // assist by external Doppler
         int nw = (ch->acq->fd_ext_n > 0) ? ch->acq->fd_ext_n : 3;
@@ -613,31 +663,45 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     }
     if (!ch->acq->P_sum || ch->acq->n_sum == 0) {
         sdr_free(ch->acq->P_sum);
-        ch->acq->P_sum = (float *)sdr_malloc(sizeof(float) * 2 * ch->N * n);
+        ch->acq->P_sum = (float *)sdr_malloc(sizeof(float) *
+            (2 * ch->N + (csk ? nc : 0)) * n);
     }
+    if (csk) memset(ch->acq->P_sum, 0, sizeof(float) * 2 * ch->N * n);
     // parallel code search and non-coherent integration
     sdr_search_code(ch->acq->code_fft, ch->T, buff, ix, 2 * ch->N, ch->fs,
         ch->fi, fds, n, ch->acq->P_sum);
     ch->acq->n_sum++;
+    if (csk) csk_acq_sum(ch->acq->P_sum, ch->N, n,
+        ch->acq->P_sum + 2 * ch->N * n);
     
-    double t_acq = assisted ? sdr_t_acq_ext : sdr_t_acq;
+    double t_acq = csk ? T_ACQ_L6 : (assisted ? sdr_t_acq_ext : sdr_t_acq);
     if (ch->acq->n_sum * ch->T >= t_acq) {
         int idx[2];
         
         // search max correlation power
-        float cn0 = sdr_corr_max(ch->acq->P_sum, 2 * ch->N, ch->N, n, ch->T,
-            idx);
+        float *metric = csk ? ch->acq->P_sum + 2 * ch->N * n : ch->acq->P_sum;
+        int stride = csk ? nc : 2 * ch->N, nphase = csk ? nc : ch->N;
+        float cn0 = sdr_corr_max(metric, stride, nphase, n, ch->T, idx);
+        ch->acq->stat = cn0;
         
-        double thres = sdr_thres_cn0_l;
-        if (assisted) {
-            double lost = !strncmp(ch->sig, "L6", 2) ? THRES_CN0_L6 :
-                sdr_thres_cn0_u;
-            thres = MAX(sdr_thres_cn0_ext, lost + 1.0);
+        double thres = csk ? THRES_ACQ_L6 : sdr_thres_cn0_l;
+        if (!csk && assisted) {
+            thres = MAX(sdr_thres_cn0_ext, sdr_thres_cn0_u + 1.0);
         }
         if (cn0 >= thres) {
-            double fd = sdr_fine_dop(ch->acq->P_sum, 2 * ch->N, fds, n, idx);
-            double coff = idx[1] / ch->fs;
-            start_track(ch, time, fd, coff, cn0);
+            double fd = sdr_fine_dop(metric, stride, fds, n, idx);
+            int peak = csk ? csk_acq_peak(ch->acq->P_sum + idx[0]*2*ch->N,
+                ch->N, idx[1]) : idx[1];
+            double coff = peak / ch->fs;
+            double track_cn0 = cn0;
+            if (csk) {
+                const float *p = ch->acq->P_sum + idx[0]*2*ch->N;
+                double mean = 0.0;
+                for (int j = 0; j < ch->N; j++) mean += p[j] / ch->N;
+                track_cn0 = mean > 0.0 ? 10.0 * log10(MAX(p[peak]/mean-1.0,
+                    0.01)/ch->T) : 0.0;
+            }
+            start_track(ch, time, fd, coff, track_cn0);
             sdr_log(3, "$LOG,%.3f,%s,%d,SIGNAL FOUND (%.1f,%.1f,%.7f)", ch->time,
                 ch->sig, ch->prn, cn0, fd, coff * 1e3);
         } else {
