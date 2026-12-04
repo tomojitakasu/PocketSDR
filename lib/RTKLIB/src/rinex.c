@@ -28,6 +28,10 @@
 *         International GNSS Service (IGS), RINEX Working Group and Radio
 *         Technical Commission for Maritime Services Special Committee 104
 *         (RTCM-SC104), November 23, 2018
+*     [10] RINEX The Receiver Independent Exchange Format Version 4.02,
+*         International GNSS Service (IGS), RINEX Working Group and Radio
+*         Technical Commission for Maritime Services Special Committee 104
+*         (RTCM-SC104), September 1, 2025
 *
 * version : $Revision:$
 * history : 2006/01/16 1.0  new
@@ -116,6 +120,14 @@
 *                           use API code2idx() to get frequency index
 *                           use intger types in stdint.h
 *                           suppress warnings
+*
+*           branch for Pocket SDR
+*           2026/12/04 0.1  support RINEX 4.02 (ref [10])
+*                           fix bug on wrong cast in sisa_index()
+*                           support CNAV, CNV1, CNV2 and CNV3 nav messages
+*                           support STO, EOP and ION nav messages
+*                           no support L1NV, L1OC and L3OC nav messages
+*                           support glonass status and health flags
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -137,6 +149,10 @@ static const int navsys[]={             /* satellite systems */
 static const char syscodes[]="GREJSCI"; /* satellite system codes */
 
 static const char obscodes[]="CLDS";    /* observation type codes */
+
+static const char *navtstr[]={          /* nav message type strings (ver.4) */
+    "LNAV","CNAV","CNV1","CNV2","CNV3"
+};
 
 static const double ura_eph[]={         /* RAa values (ref [3] 20.3.3.3.1.1) */
     2.4,3.4,4.85,6.85,9.65,13.65,24.0,48.0,96.0,192.0,384.0,768.0,1536.0,
@@ -237,7 +253,81 @@ static int sisa_index(double value)
     else if (value<=0.5) return (int)(value/0.01);
     else if (value<=1.0) return (int)((value-0.5)/0.02)+50;
     else if (value<=2.0) return (int)((value-1.0)/0.04)+75;
-    return ((int)(value-2.0)/0.16)+100;
+    return (int)((value-2.0)/0.16)+100;
+}
+/* satellite system code to satellite system ---------------------------------*/
+static int code2sys(char code)
+{
+    const char *p=strchr(syscodes,code);
+    return p?navsys[(int)(p-syscodes)]:SYS_NONE;
+}
+/* nav message type string to nav message type (ref [10] 5.4.1) --------------*/
+static int str2navt(int sys, const char *str)
+{
+    int i;
+    
+    if (sys==SYS_CMP&&(!strcmp(str,"D1")||!strcmp(str,"D2"))) return NAVT_LNAV;
+    if (!strcmp(str,"LNAV")||!strcmp(str,"FDMA")||!strcmp(str,"INAV")||
+        !strcmp(str,"FNAV")||!strcmp(str,"SBAS")||!strcmp(str,"IFNV")||
+        !strcmp(str,"D1D2")) return NAVT_LNAV;
+    for (i=NAVT_CNAV;i<=NAVT_CNV3;i++) {
+        if (!strcmp(str,navtstr[i])||(i==NAVT_CNAV&&!strcmp(str,"CNVX"))) {
+            return i;
+        }
+    }
+    return -1; /* L1NV,L1OC,L3OC: not supported */
+}
+/* nav message type to nav message type string -------------------------------*/
+static const char *navt2str(int sys, const eph_t *eph)
+{
+    int prn;
+    
+    if (sys==SYS_GLO) return "FDMA";
+    if (sys==SYS_SBS) return "SBAS";
+    if (sys==SYS_GAL) return (eph->code&(1<<8))?"FNAV":"INAV";
+    if (sys==SYS_CMP&&eph->type==NAVT_LNAV) {
+        satsys(eph->sat,&prn);
+        return (prn<=5||prn>=59)?"D2":"D1"; /* GEO satellite (ref [9] 4-1) */
+    }
+    return navtstr[eph->type];
+}
+/* system time offset and iono msg type string (ref [10] table 21) -----------*/
+static const char *sys2navt(int sys)
+{
+    switch (sys) {
+        case SYS_GLO: return "FDMA";
+        case SYS_GAL: return "IFNV";
+        case SYS_CMP: return "D1D2";
+        case SYS_SBS: return "SBAS";
+    }
+    return "LNAV";
+}
+/* number of data fields in a line of EPH nav message (ref [10] 8.3) ---------*/
+static int nfield_line(int sys, int navt, int line)
+{
+    if (line==0) return 3;
+    if (sys==SYS_GLO) return line<=4?4:0; /* ver.4: status/health flags */
+    if (sys==SYS_SBS) return line<=3?4:0;
+    
+    if (sys&(SYS_GPS|SYS_QZS)) {
+        if (navt==NAVT_CNAV) return line<=7?4:(line==8?3:0);
+        if (navt==NAVT_CNV2) return line<=7?4:(line==8?2:(line==9?3:0));
+    }
+    else if (sys==SYS_CMP) {
+        if (navt==NAVT_CNV1||navt==NAVT_CNV2) return line<=9?4:0;
+        if (navt==NAVT_CNV3) return line<=7?4:(line==8?1:0);
+    }
+    return line<=7?4:0; /* LNAV, INAV, FNAV, D1, D2 */
+}
+/* number of data fields of EPH nav message (ref [10] 8.3) -------------------*/
+static int nfield_eph(int sys, int navt)
+{
+    int i,n;
+    
+    for (i=n=0;i<16&&(i==0||nfield_line(sys,navt,i)>0);i++) {
+        n+=nfield_line(sys,navt,i);
+    }
+    return n;
 }
 /* initialize station parameter ----------------------------------------------*/
 static void init_sta(sta_t *sta)
@@ -1072,20 +1162,110 @@ static int readrnxobs(FILE *fp, gtime_t ts, gtime_t te, double tint,
     
     return stat;
 }
+/* decode CNAV/CNV1/CNV2/CNV3 ephemeris (ref [10] 8.3) -----------------------*/
+static int decode_eph_cnav(int sat, gtime_t toc, const double *data, int navt,
+                           eph_t *eph)
+{
+    eph_t eph0={0};
+    double tow;
+    int i,sys=satsys(sat,NULL),week;
+    
+    trace(4,"decode_eph_cnav: sat=%2d navt=%d\n",sat,navt);
+    
+    *eph=eph0;
+    eph->sat =sat;
+    eph->type=navt;
+    eph->iode=eph->iodc=-1;
+    eph->f0  =data[ 0];
+    eph->f1  =data[ 1];
+    eph->f2  =data[ 2];
+    eph->Adot=data[ 3]; eph->crs =data[ 4]; eph->deln=data[ 5];
+    eph->M0  =data[ 6]; eph->cuc =data[ 7]; eph->e   =data[ 8];
+    eph->cus =data[ 9]; eph->A   =SQR(data[10]);
+    eph->cic =data[12]; eph->OMG0=data[13]; eph->cis =data[14];
+    eph->i0  =data[15]; eph->crc =data[16]; eph->omg =data[17];
+    eph->OMGd=data[18]; eph->idot=data[19]; eph->ndot=data[20];
+    
+    if (sys&(SYS_GPS|SYS_QZS)) { /* CNAV or CNV2 (Toe==Toc) */
+        eph->top      =     data[11];
+        eph->sva_ned[0]=(int)data[21];
+        eph->sva_ned[1]=(int)data[22];
+        eph->sva      =(int)data[23];
+        eph->svh      =(int)data[24];
+        eph->tgd[0]   =     data[25];
+        eph->sva_ned[2]=(int)data[26];
+        for (i=0;i<4;i++) eph->isc[i]=data[27+i];
+        i=31;
+        if (navt==NAVT_CNV2) {
+            eph->isc[4]=data[31];
+            eph->isc[5]=data[32];
+            i=33;
+        }
+        tow=time2gpst(toc,&week);
+        eph->week=week;
+        eph->toes=tow;
+        eph->toc =eph->toe=toc;
+        eph->ttr =adjweek(gpst2time(week,data[i]),toc);
+        eph->wnop=(int)data[i+1];
+        eph->integ=(int)data[i+2];
+    }
+    else if (sys==SYS_CMP) { /* CNV1, CNV2 or CNV3 */
+        eph->sattype  =(int)data[21];
+        eph->flag     =eph->sattype==1?2:1; /* nav type (1:IGSO/MEO,2:GEO) */
+        eph->top      =     data[22];
+        eph->sva      =(int)data[23];
+        eph->sva_ned[0]=(int)data[24];
+        eph->sva_ned[1]=(int)data[25];
+        eph->sva_ned[2]=(int)data[26];
+        if (navt==NAVT_CNV3) {
+            eph->sismai=(int)data[27];
+            eph->svh   =(int)data[28];
+            eph->integ =(int)data[29];
+            eph->tgd[1]=     data[30]; /* TGD_B2bI */
+            i=31;
+        }
+        else {
+            if (navt==NAVT_CNV1) eph->tgd[4]=data[27]; /* ISC_B1Cd */
+            else                 eph->tgd[5]=data[28]; /* ISC_B2ad */
+            eph->tgd[2]=     data[29]; /* TGD_B1Cp */
+            eph->tgd[3]=     data[30]; /* TGD_B2ap */
+            eph->sismai=(int)data[31];
+            eph->svh   =(int)data[32];
+            eph->integ =(int)data[33];
+            eph->iodc  =(int)data[34];
+            eph->iode  =eph->iodc&0xFF;
+            i=35;
+        }
+        time2bdt(toc,&week);
+        eph->week=week;
+        eph->toes=data[11];
+        eph->toc =bdt2gpst(toc);
+        eph->toe =adjweek(bdt2gpst(bdt2time(week,data[11])),eph->toc);
+        eph->ttr =adjweek(bdt2gpst(bdt2time(week,data[i])),eph->toc);
+    }
+    else {
+        trace(3,"ephemeris error: invalid satellite sat=%2d\n",sat);
+        return 0;
+    }
+    return 1;
+}
 /* decode ephemeris ----------------------------------------------------------*/
 static int decode_eph(double ver, int sat, gtime_t toc, const double *data,
-                      eph_t *eph)
+                      int navt, eph_t *eph)
 {
     eph_t eph0={0};
     int sys;
     
-    trace(4,"decode_eph: ver=%.2f sat=%2d\n",ver,sat);
+    trace(4,"decode_eph: ver=%.2f sat=%2d navt=%d\n",ver,sat,navt);
     
     sys=satsys(sat,NULL);
     
     if (!(sys&(SYS_GPS|SYS_GAL|SYS_QZS|SYS_CMP|SYS_IRN))) {
         trace(3,"ephemeris error: invalid satellite sat=%2d\n",sat);
         return 0;
+    }
+    if (navt!=NAVT_LNAV) { /* CNAV, CNV1, CNV2 or CNV3 (ver.4) */
+        return decode_eph_cnav(sat,toc,data,navt,eph);
     }
     *eph=eph0;
     
@@ -1234,6 +1414,13 @@ static int decode_geph(double ver, int sat, gtime_t toc, double *data,
     /* some receiver output >128 for minus frequency number */
     if (geph->frq>128) geph->frq-=256;
     
+    if (ver>=4.0) { /* status flags, dtaun, URAI and health flags (ref [10]) */
+        geph->flags =(int)data[15];
+        geph->dtaun =     data[16];
+        geph->sva   =(int)data[17];
+        geph->hflags=(int)data[18];
+    }
+    
     if (geph->frq<MINFREQ_GLO||MAXFREQ_GLO<geph->frq) {
         trace(2,"rinex gnav invalid freq: sat=%2d fn=%d\n",sat,geph->frq);
     }
@@ -1272,9 +1459,217 @@ static int decode_seph(double ver, int sat, gtime_t toc, double *data,
     
     return 1;
 }
+/* decode system time offset nav message (ref [10] 8.4.1) --------------------*/
+static void decode_sto(gtime_t epoch, const char *code, const double *data,
+                       nav_t *nav)
+{
+    double *utc,tow;
+    int week;
+    
+    trace(4,"decode_sto: code=%s\n",code);
+    
+    if      (!strcmp(code,"GPUT")) utc=nav->utc_gps;
+    else if (!strcmp(code,"GAUT")) utc=nav->utc_gal;
+    else if (!strcmp(code,"QZUT")) utc=nav->utc_qzs;
+    else if (!strcmp(code,"BDUT")) utc=nav->utc_cmp;
+    else if (!strcmp(code,"IRUT")) utc=nav->utc_irn;
+    else if (!strcmp(code,"SBUT")) utc=nav->utc_sbs;
+    else if (!strcmp(code,"GLUT")) {
+        nav->utc_glo[0]=-data[1]; /* -tau_C in file (ref [10] 5.4.4) */
+        return;
+    }
+    else if (!strcmp(code,"GLGP")) {
+        nav->utc_glo[1]= data[1]; /* tau_GPS */
+        return;
+    }
+    else {
+        trace(3,"rinex nav time offset not stored: %s\n",code);
+        return;
+    }
+    tow=!strcmp(code,"BDUT")?time2bdt(epoch,&week):time2gpst(epoch,&week);
+    utc[0]=data[1];    /* A0 (s) */
+    utc[1]=data[2];    /* A1 (s/s) */
+    utc[2]=tow;        /* tot (s) */
+    utc[3]=week;       /* WNot */
+    
+    if (strcmp(code,"SBUT")) utc[8]=data[3]; /* A2 (s/s^2) */
+}
+/* decode earth orientation parameters nav message (ref [10] 8.4.2) ----------*/
+static void decode_eop(gtime_t epoch, int sys, int navt, const double *data,
+                       nav_t *nav)
+{
+    eop_t *eop=&nav->eop;
+    int i,week;
+    
+    trace(4,"decode_eop: sys=%d\n",sys);
+    
+    eop->sys =sys;
+    eop->type=navt<0?NAVT_LNAV:navt;
+    for (i=0;i<3;i++) {
+        eop->xp  [i]=data[  i];
+        eop->yp  [i]=data[4+i]; /* data[3]: spare */
+        eop->dut1[i]=data[8+i];
+    }
+    if (sys==SYS_CMP) {
+        time2bdt(epoch,&week);
+        eop->teop=bdt2gpst(epoch);
+        eop->ttr =bdt2gpst(bdt2time(week,data[7]));
+    }
+    else {
+        time2gpst(epoch,&week);
+        eop->teop=epoch;
+        eop->ttr =gpst2time(week,data[7]);
+    }
+}
+/* decode ionosphere model nav message (ref [10] 8.4.3-8.4.8) ----------------*/
+static void decode_ion(int sys, const char *mtype, const char *stype,
+                       const double *data, int n, nav_t *nav)
+{
+    double *ion;
+    int i;
+    
+    trace(4,"decode_ion: sys=%d mtype=%s stype=%s\n",sys,mtype,stype);
+    
+    if (sys==SYS_CMP&&!strcmp(mtype,"CNVX")) { /* BDGIM (ref [10] 8.4.5) */
+        if (n>=9) for (i=0;i<9;i++) nav->ion_bdgim[i]=data[i];
+        return;
+    }
+    if (sys==SYS_GAL) { /* NeQuick-G (ref [10] 8.4.4) */
+        if (n>=3) for (i=0;i<3;i++) nav->ion_gal[i]=data[i];
+        return;
+    }
+    if (*stype&&strcmp(stype,"WIDE")&&strcmp(stype,"KLOB")) {
+        trace(3,"rinex nav iono subtype not stored: %s %s\n",mtype,stype);
+        return;
+    }
+    switch (sys) { /* Klobuchar (ref [10] 8.4.3) */
+        case SYS_GPS: ion=nav->ion_gps; break;
+        case SYS_QZS: ion=nav->ion_qzs; break;
+        case SYS_CMP: ion=nav->ion_cmp; break;
+        case SYS_IRN: ion=nav->ion_irn; break;
+        default: return;
+    }
+    if (n>=8) for (i=0;i<8;i++) ion[i]=data[i];
+}
+/* read data lines of nav data record (ver.4) --------------------------------*/
+static int read_navdata(FILE *fp, int sys, int navt, int ncode, gtime_t *epoch,
+                        char code[][20], double *data, int nmax)
+{
+    long pos;
+    char buff[MAXRNXLEN];
+    int i,j,n=0,nf,len;
+    
+    for (i=0;i<nmax;i++) data[i]=0.0;
+    
+    for (i=0;;i++) {
+        if ((pos=ftell(fp))<0||!fgets(buff,MAXRNXLEN,fp)) break;
+        
+        if (*buff=='>') { /* next record */
+            fseek(fp,pos,SEEK_SET);
+            break;
+        }
+        for (len=(int)strlen(buff);len>0&&(uint8_t)buff[len-1]<=' ';len--) ;
+        
+        if (i==0) {
+            if (len<23||str2time(buff,4,19,epoch)) {
+                trace(2,"rinex nav epoch error: %.23s\n",buff);
+                return -1;
+            }
+            for (j=0;j<ncode;j++) {
+                *code[j]='\0';
+                if (24+19*j<len) setstr(code[j],buff+24+19*j,18);
+            }
+            if (ncode>0) continue;
+        }
+        nf=navt<0?(i==0?3:4):nfield_line(sys,navt,i);
+        
+        for (j=0;j<nf&&n<nmax;j++,n++) {
+            if (i==0) data[n]=23+19*j<len?str2num(buff+23+19*j,0,19):0.0;
+            else      data[n]= 4+19*j<len?str2num(buff+ 4+19*j,0,19):0.0;
+        }
+    }
+    return n;
+}
+/* read RINEX navigation data body (ver.4) -----------------------------------*/
+static int readrnxnavb4(FILE *fp, const char *opt, int *type, eph_t *eph,
+                        geph_t *geph, seph_t *seph, nav_t *nav)
+{
+    gtime_t epoch;
+    double data[64];
+    char buff[MAXRNXLEN],rtype[8],mtype[8],stype[8],code[3][20],id[8];
+    int n,sat=0,sys,navt=-1,mask=set_sysmask(opt);
+    
+    /* search nav data record header line (ref [10] 5.4.1) */
+    for (;;) {
+        if (!fgets(buff,MAXRNXLEN,fp)) return -1;
+        if (*buff=='>'&&strlen(buff)>=14) break;
+    }
+    setstr(rtype,buff+ 2,3);
+    setstr(mtype,buff+10,4);
+    setstr(stype,buff+15,4);
+    sprintf(id,"%.3s",buff+6);
+    
+    if (id[1]!=' '&&(sat=satid2no(id))) {
+        sys=satsys(sat,NULL);
+    }
+    else {
+        sys=code2sys(id[0]);
+    }
+    *type=3; /* STO, EOP or ION */
+    
+    if (!sys||!(sys&mask)) return 0;
+    
+    if (!strcmp(rtype,"EPH")) {
+        if ((navt=str2navt(sys,mtype))<0) {
+            trace(3,"rinex nav msg type not supported: %.14s\n",buff);
+            read_navdata(fp,sys,navt,0,&epoch,NULL,data,64);
+            return 0;
+        }
+        n=read_navdata(fp,sys,navt,0,&epoch,NULL,data,64);
+        if (!sat||n<nfield_eph(sys,navt)) {
+            trace(2,"rinex nav invalid record: %.14s n=%d\n",buff,n);
+            return 0;
+        }
+        if (sys==SYS_GLO) {
+            *type=1;
+            return decode_geph(4.02,sat,epoch,data,geph);
+        }
+        if (sys==SYS_SBS) {
+            *type=2;
+            return decode_seph(4.02,sat,epoch,data,seph);
+        }
+        *type=0;
+        return decode_eph(4.02,sat,epoch,data,navt,eph);
+    }
+    if (!nav) {
+        read_navdata(fp,sys,-1,0,&epoch,NULL,data,64);
+        return 0;
+    }
+    if (!strcmp(rtype,"STO")) {
+        if ((n=read_navdata(fp,sys,-1,3,&epoch,code,data,64))>=4) {
+            decode_sto(epoch,code[0],data,nav);
+        }
+    }
+    else if (!strcmp(rtype,"EOP")) {
+        if ((n=read_navdata(fp,sys,-1,0,&epoch,NULL,data,64))>=11) {
+            decode_eop(epoch,sys,str2navt(sys,mtype),data,nav);
+        }
+    }
+    else if (!strcmp(rtype,"ION")) {
+        if ((n=read_navdata(fp,sys,-1,0,&epoch,NULL,data,64))>=3) {
+            decode_ion(sys,mtype,stype,data,n,nav);
+        }
+    }
+    else {
+        trace(3,"rinex nav record not supported: %.14s\n",buff);
+        read_navdata(fp,sys,-1,0,&epoch,NULL,data,64);
+    }
+    return 0;
+}
 /* read RINEX navigation data body -------------------------------------------*/
 static int readrnxnavb(FILE *fp, const char *opt, double ver, int sys,
-                       int *type, eph_t *eph, geph_t *geph, seph_t *seph)
+                       int *type, eph_t *eph, geph_t *geph, seph_t *seph,
+                       nav_t *nav)
 {
     gtime_t toc;
     double data[64];
@@ -1283,6 +1678,9 @@ static int readrnxnavb(FILE *fp, const char *opt, double ver, int sys,
     
     trace(4,"readrnxnavb: ver=%.2f sys=%d\n",ver,sys);
     
+    if (ver>=4.0) { /* ver.4 */
+        return readrnxnavb4(fp,opt,type,eph,geph,seph,nav);
+    }
     /* set system mask */
     mask=set_sysmask(opt);
     
@@ -1345,7 +1743,7 @@ static int readrnxnavb(FILE *fp, const char *opt, double ver, int sys,
             else if (i>=31) {
                 if (!(mask&sys)) return 0;
                 *type=0;
-                return decode_eph(ver,sat,toc,data,eph);
+                return decode_eph(ver,sat,toc,data,NAVT_LNAV,eph);
             }
         }
     }
@@ -1414,7 +1812,7 @@ static int readrnxnav(FILE *fp, const char *opt, double ver, int sys,
     if (!nav) return 0;
     
     /* read RINEX navigation data body */
-    while ((stat=readrnxnavb(fp,opt,ver,sys,&type,&eph,&geph,&seph))>=0) {
+    while ((stat=readrnxnavb(fp,opt,ver,sys,&type,&eph,&geph,&seph,nav))>=0) {
         
         /* add ephemeris to navigation data */
         if (stat) {
@@ -1729,7 +2127,7 @@ extern int init_rnxctr(rnxctr_t *rnx)
     rnx->nav.seph=NULL;
     
     if (!(rnx->obs.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS   ))||
-        !(rnx->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2 ))||
+        !(rnx->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*NSETEPH))||
         !(rnx->nav.geph=(geph_t *)malloc(sizeof(geph_t)*NSATGLO  ))||
         !(rnx->nav.seph=(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
         free_rnxctr(rnx);
@@ -1740,11 +2138,11 @@ extern int init_rnxctr(rnxctr_t *rnx)
     rnx->sys=rnx->tsys=0;
     for (i=0;i<6;i++) for (j=0;j<MAXOBSTYPE;j++) rnx->tobs[i][j][0]='\0';
     rnx->obs.n=0;
-    rnx->nav.n=MAXSAT*2;
+    rnx->nav.n=MAXSAT*NSETEPH;
     rnx->nav.ng=NSATGLO;
     rnx->nav.ns=NSATSBS*2;
     for (i=0;i<MAXOBS   ;i++) rnx->obs.data[i]=data0;
-    for (i=0;i<MAXSAT*2 ;i++) rnx->nav.eph [i]=eph0;
+    for (i=0;i<MAXSAT*NSETEPH;i++) rnx->nav.eph [i]=eph0;
     for (i=0;i<NSATGLO  ;i++) rnx->nav.geph[i]=geph0;
     for (i=0;i<NSATSBS*2;i++) rnx->nav.seph[i]=seph0;
     rnx->ephsat=rnx->ephset=0;
@@ -1814,11 +2212,10 @@ extern int open_rnxctr(rnxctr_t *rnx, FILE *fp)
 *          if status=2, input nav data are set to rnx as follows:
 *            rnx->time      : ephemeris frame time
 *            rnx->ephsat    : sat-no of input ephemeris 
-*            rnx->ephset    : set-no of input ephemeris (0:set1,1:set2)
+*            rnx->ephset    : set-no of input ephemeris (0-4)
 *            rnx->nav.geph[prn-1]        : GLOASS ephemeris (prn=slot-no)
 *            rnx->nav.seph[prn-MINPRNSBS]: SBAS ephemeris   (prn=PRN-no)
-*            rnx->nav.eph [sat-1]        : other ephemeris set1 (sat=sat-no)
-*            rnx->nav.eph [sat-1+MAXSAT] : other ephemeris set2 (sat=sat-no)
+*            rnx->nav.eph [sat-1+MAXSAT*set]: other ephemeris (sat=sat-no)
 *-----------------------------------------------------------------------------*/
 extern int input_rnxctr(rnxctr_t *rnx, FILE *fp)
 {
@@ -1849,7 +2246,8 @@ extern int input_rnxctr(rnxctr_t *rnx, FILE *fp)
         case 'J': sys=SYS_QZS ; break; /* extension */
         default: return 0;
     }
-    if ((stat=readrnxnavb(fp,rnx->opt,rnx->ver,sys,&type,&eph,&geph,&seph))<=0) {
+    if ((stat=readrnxnavb(fp,rnx->opt,rnx->ver,sys,&type,&eph,&geph,&seph,
+                          &rnx->nav))<=0) {
         return stat<0?-2:0;
     }
     if (type==1) { /* GLONASS ephemeris */
@@ -1868,7 +2266,8 @@ extern int input_rnxctr(rnxctr_t *rnx, FILE *fp)
     }
     else { /* other ephemeris */
         sys=satsys(eph.sat,&prn);
-        set=(sys==SYS_GAL&&(eph.code&(1<<9)))?1:0; /* GAL 0:I/NAV,1:F/NAV */
+        /* GAL 0:I/NAV,1:F/NAV, others: nav message type (NAVT_???) */
+        set=(sys==SYS_GAL)?((eph.code&(1<<9))?1:0):eph.type;
         rnx->nav.eph[eph.sat-1+MAXSAT*set]=eph;
         rnx->time=eph.ttr;
         rnx->ephsat=eph.sat;
@@ -2301,7 +2700,7 @@ static void out_iono_sys(FILE *fp, const char *sys, const double *ion, int n)
 /* output iono corrections --------------------------------------------------*/
 static void out_iono(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
 {
-    if (!opt->outiono) return;
+    if (!opt->outiono||opt->rnxver>=400) return;
 
     if (sys&opt->navsys&SYS_GPS) {
         if (opt->rnxver<=211) out_iono_sys(fp,"",nav->ion_gps,8);
@@ -2345,7 +2744,7 @@ static void out_time(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
 {
     double utc[8]={0};
 
-    if (!opt->outtime) return;
+    if (!opt->outtime||opt->rnxver>=400) return;
 
     if (sys&opt->navsys&SYS_GPS) {
         if (opt->rnxver<=211) out_time_sys(fp,"",nav->utc_gps);
@@ -2401,6 +2800,175 @@ static void out_leaps(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
                 leaps[3],leaps[1],leaps[2],(sys==SYS_CMP)?"BDS":"","",label);
     }
 }
+/* output nav data record header line (ref [10] 5.4.1) -----------------------*/
+static void out_navrech(FILE *fp, const char *rtype, int sys, int sat,
+                        const char *mtype, const char *stype)
+{
+    char src[8]="   ",code[32];
+    int i;
+    
+    for (i=0;navsys[i];i++) if (navsys[i]==sys) break;
+    if (!navsys[i]) return;
+    
+    if (sat&&sat2code(sat,code)) strcpy(src,code);
+    else src[0]=syscodes[i];
+    
+    fprintf(fp,"> %-3s %-3s %-4s",rtype,src,mtype);
+    if (*stype) fprintf(fp," %-4s",stype);
+    fprintf(fp,"\n");
+}
+/* output epoch of nav message (ref [10] 8.3, 8.4) ---------------------------*/
+static void out_navepoch(FILE *fp, gtime_t time)
+{
+    double ep[6];
+    
+    time2epoch(time,ep);
+    fprintf(fp,"    %04.0f %02.0f %02.0f %02.0f %02.0f %02.0f",ep[0],ep[1],
+            ep[2],ep[3],ep[4],ep[5]);
+}
+/* reference epoch of iono or time offset nav message ------------------------*/
+static gtime_t navm_epoch(const rnxopt_t *opt)
+{
+    gtime_t time=opt->tstart;
+    
+    if (time.time==0) time=opt->ts;
+    if (time.time==0) time=timeget();
+    time.sec=0.0;
+    return time;
+}
+/* reference epoch of system time offset nav message -------------------------*/
+static gtime_t sto_epoch(int sys, const double *utc, gtime_t time)
+{
+    if (utc[3]<=0.0) return time; /* no WNot */
+    if (sys==SYS_CMP) return bdt2time((int)utc[3],utc[2]); /* in BDT */
+    return gpst2time((int)utc[3],utc[2]);
+}
+/* output system time offset nav message (ver.4) -----------------------------*/
+static void out_sto_sys(FILE *fp, int sys, const char *code, const double *utc,
+                        gtime_t time)
+{
+    if (norm(utc,3)<=0.0) return;
+    
+    out_navrech(fp,"STO",sys,0,sys2navt(sys),"");
+    out_navepoch(fp,sto_epoch(sys,utc,time));
+    fprintf(fp," %-18.18s %-18.18s %-18.18s\n",code,"","");
+    fprintf(fp,"    ");
+    outnavf(fp,utc[2]); /* t_tm (s) */
+    outnavf(fp,utc[0]); /* A0 (s) */
+    outnavf(fp,utc[1]); /* A1 (s/s) */
+    outnavf(fp,strcmp(code,"SBUT")?utc[8]:0.0); /* A2 (s/s^2) */
+    fprintf(fp,"\n");
+}
+/* output system time offset nav messages (ver.4) ----------------------------*/
+static void out_sto(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
+{
+    gtime_t time=navm_epoch(opt);
+    double utc[9]={0};
+    
+    if (!opt->outtime) return;
+    
+    if (sys&opt->navsys&SYS_GPS) {
+        out_sto_sys(fp,SYS_GPS,"GPUT",nav->utc_gps,time);
+    }
+    if (sys&opt->navsys&SYS_GLO) {
+        utc[0]=-nav->utc_glo[0]; /* -tau_C in file (ref [10] 5.4.4) */
+        out_sto_sys(fp,SYS_GLO,"GLUT",utc,time);
+    }
+    if (sys&opt->navsys&SYS_GAL) {
+        out_sto_sys(fp,SYS_GAL,"GAUT",nav->utc_gal,time);
+    }
+    if (sys&opt->navsys&SYS_QZS) {
+        out_sto_sys(fp,SYS_QZS,"QZUT",nav->utc_qzs,time);
+    }
+    if (sys&opt->navsys&SYS_CMP) {
+        out_sto_sys(fp,SYS_CMP,"BDUT",nav->utc_cmp,time);
+    }
+    if (sys&opt->navsys&SYS_IRN) {
+        out_sto_sys(fp,SYS_IRN,"IRUT",nav->utc_irn,time);
+    }
+    if (sys&opt->navsys&SYS_SBS) {
+        out_sto_sys(fp,SYS_SBS,"SBUT",nav->utc_sbs,time);
+    }
+}
+/* output iono model nav message (ver.4) -------------------------------------*/
+static void out_ion_sys(FILE *fp, int sys, const char *mtype, const double *ion,
+                        int n, gtime_t time)
+{
+    int i;
+    
+    if (norm(ion,n)<=0.0) return;
+    
+    out_navrech(fp,"ION",sys,0,mtype,"");
+    out_navepoch(fp,sys==SYS_CMP?gpst2bdt(time):time);
+    
+    for (i=0;i<n;i++) {
+        if (i>=3&&i%4==3) fprintf(fp,"\n    ");
+        outnavf(fp,ion[i]);
+    }
+    fprintf(fp,"\n");
+}
+/* output iono model nav messages (ver.4) ------------------------------------*/
+static void out_ion(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
+{
+    gtime_t time=navm_epoch(opt);
+    
+    if (!opt->outiono) return;
+    
+    if (sys&opt->navsys&SYS_GPS) {
+        out_ion_sys(fp,SYS_GPS,"LNAV",nav->ion_gps,8,time);
+    }
+    if (sys&opt->navsys&SYS_GAL) {
+        out_ion_sys(fp,SYS_GAL,"IFNV",nav->ion_gal,3,time);
+    }
+    if (sys&opt->navsys&SYS_QZS) {
+        out_ion_sys(fp,SYS_QZS,"LNAV",nav->ion_qzs,8,time);
+    }
+    if (sys&opt->navsys&SYS_CMP) {
+        out_ion_sys(fp,SYS_CMP,"D1D2",nav->ion_cmp,8,time);
+        out_ion_sys(fp,SYS_CMP,"CNVX",nav->ion_bdgim,9,time);
+    }
+    if (sys&opt->navsys&SYS_IRN) {
+        out_ion_sys(fp,SYS_IRN,"LNAV",nav->ion_irn,8,time);
+    }
+}
+/* output earth orientation parameters nav message (ver.4) -------------------*/
+static void out_eop(FILE *fp, int sys, const rnxopt_t *opt, const nav_t *nav)
+{
+    const eop_t *eop=&nav->eop;
+    double ttr;
+    int i,week;
+    
+    if (!eop->sys||!(sys&opt->navsys&eop->sys)) return;
+    
+    out_navrech(fp,"EOP",eop->sys,0,
+                eop->type==NAVT_LNAV?sys2navt(eop->sys):"CNVX","");
+    
+    if (eop->sys==SYS_CMP) {
+        out_navepoch(fp,gpst2bdt(eop->teop));
+        ttr=time2bdt(gpst2bdt(eop->ttr),&week);
+    }
+    else {
+        out_navepoch(fp,eop->teop);
+        ttr=time2gpst(eop->ttr,&week);
+    }
+    for (i=0;i<3;i++) outnavf(fp,eop->xp[i]);
+    fprintf(fp,"\n    %19s","");
+    for (i=0;i<3;i++) outnavf(fp,eop->yp[i]);
+    fprintf(fp,"\n    ");
+    outnavf(fp,ttr);
+    for (i=0;i<3;i++) outnavf(fp,eop->dut1[i]);
+    fprintf(fp,"\n");
+}
+/* output nav messages of iono, time offset and EOP (ver.4) ------------------*/
+static void out_navmsgs(FILE *fp, int sys, const rnxopt_t *opt,
+                        const nav_t *nav)
+{
+    if (opt->rnxver<400||!nav) return;
+    
+    out_ion(fp,sys,opt,nav);
+    out_sto(fp,sys,opt,nav);
+    out_eop(fp,sys,opt,nav);
+}
 /* output RINEX navigation data file header ------------------------------------
 * output RINEX navigation data file header
 * args   : FILE   *fp       I   output file pointer
@@ -2446,7 +3014,113 @@ extern int outrnxnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,opt->sep_nav?SYS_GPS:SYS_ALL,opt,nav);
     out_leaps(fp,SYS_GPS,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,opt->sep_nav?SYS_GPS:SYS_ALL,opt,nav);
+    return 1;
+}
+/* output RINEX nav data body of CNAV/CNV1/CNV2/CNV3 (ref [10] 8.3) ----------*/
+static int outrnxnavb_cnav(FILE *fp, const eph_t *eph, int sys)
+{
+    double ttr;
+    int i,week;
+    
+    outnavf(fp,eph->Adot   );
+    outnavf(fp,eph->crs    );
+    outnavf(fp,eph->deln   );
+    outnavf(fp,eph->M0     );
+    fprintf(fp,"\n    "    );
+    
+    outnavf(fp,eph->cuc    );
+    outnavf(fp,eph->e      );
+    outnavf(fp,eph->cus    );
+    outnavf(fp,sqrt(eph->A));
+    fprintf(fp,"\n    "    );
+    
+    outnavf(fp,sys==SYS_CMP?eph->toes:eph->top); /* BDS: Toe, GPS/QZS: t_op */
+    outnavf(fp,eph->cic    );
+    outnavf(fp,eph->OMG0   );
+    outnavf(fp,eph->cis    );
+    fprintf(fp,"\n    "    );
+    
+    outnavf(fp,eph->i0     );
+    outnavf(fp,eph->crc    );
+    outnavf(fp,eph->omg    );
+    outnavf(fp,eph->OMGd   );
+    fprintf(fp,"\n    "    );
+    
+    outnavf(fp,eph->idot   );
+    outnavf(fp,eph->ndot   );
+    
+    if (sys!=SYS_CMP) { /* GPS/QZS CNAV or CNV2 */
+        outnavf(fp,eph->sva_ned[0]); /* URAI_NED0 */
+        outnavf(fp,eph->sva_ned[1]); /* URAI_NED1 */
+        fprintf(fp,"\n    "    );
+        
+        outnavf(fp,eph->sva       ); /* URAI_ED */
+        outnavf(fp,eph->svh       );
+        outnavf(fp,eph->tgd[0]    ); /* TGD */
+        outnavf(fp,eph->sva_ned[2]); /* URAI_NED2 */
+        fprintf(fp,"\n    "    );
+        
+        for (i=0;i<4;i++) outnavf(fp,eph->isc[i]);
+        fprintf(fp,"\n    "    );
+        
+        if (eph->type==NAVT_CNV2) {
+            outnavf(fp,eph->isc[4]); /* ISC_L1Cd */
+            outnavf(fp,eph->isc[5]); /* ISC_L1Cp */
+            fprintf(fp,"\n    "    );
+        }
+        ttr=time2gpst(eph->ttr,&week);
+        outnavf(fp,ttr+(week-eph->week)*604800.0);
+        outnavf(fp,eph->wnop  );
+        outnavf(fp,eph->integ );
+        return fprintf(fp,"\n")!=EOF;
+    }
+    outnavf(fp,eph->sattype); /* 1:GEO,2:IGSO,3:MEO */
+    outnavf(fp,eph->top    );
+    fprintf(fp,"\n    "    );
+    
+    outnavf(fp,eph->sva       ); /* SISAI_oe */
+    outnavf(fp,eph->sva_ned[0]); /* SISAI_ocb */
+    outnavf(fp,eph->sva_ned[1]); /* SISAI_oc1 */
+    outnavf(fp,eph->sva_ned[2]); /* SISAI_oc2 */
+    fprintf(fp,"\n    "    );
+    
+    ttr=time2bdt(gpst2bdt(eph->ttr),&week);
+    
+    if (eph->type==NAVT_CNV3) {
+        outnavf(fp,eph->sismai);
+        outnavf(fp,eph->svh   );
+        outnavf(fp,eph->integ );
+        outnavf(fp,eph->tgd[1]); /* TGD_B2bI */
+        fprintf(fp,"\n    "   );
+        
+        outnavf(fp,ttr+(week-eph->week)*604800.0);
+        return fprintf(fp,"\n")!=EOF;
+    }
+    if (eph->type==NAVT_CNV1) {
+        outnavf(fp,eph->tgd[4]); /* ISC_B1Cd */
+        fprintf(fp,"%19s",""  );
+    }
+    else {
+        fprintf(fp,"%19s",""  );
+        outnavf(fp,eph->tgd[5]); /* ISC_B2ad */
+    }
+    outnavf(fp,eph->tgd[2]); /* TGD_B1Cp */
+    outnavf(fp,eph->tgd[3]); /* TGD_B2ap */
+    fprintf(fp,"\n    "   );
+    
+    outnavf(fp,eph->sismai);
+    outnavf(fp,eph->svh   );
+    outnavf(fp,eph->integ );
+    outnavf(fp,eph->iodc  );
+    fprintf(fp,"\n    "   );
+    
+    outnavf(fp,ttr+(week-eph->week)*604800.0);
+    fprintf(fp,"%38s",""  );
+    outnavf(fp,eph->iode  );
+    return fprintf(fp,"\n")!=EOF;
 }
 /* output RINEX navigation data file body --------------------------------------
 * output RINEX navigation data file body 
@@ -2471,6 +3145,9 @@ extern int outrnxnavb(FILE *fp, const rnxopt_t *opt, const eph_t *eph)
     else {
         time2epoch(gpst2bdt(eph->toc),ep); /* gpst -> bdt */
     }
+    if (opt->rnxver>=400) { /* nav data record header line (ver.4) */
+        out_navrech(fp,"EPH",sys,eph->sat,navt2str(sys,eph),"");
+    }
     if ((opt->rnxver>=300&&sys==SYS_GPS)||(opt->rnxver>=212&&sys==SYS_GAL)||
         (opt->rnxver>=302&&sys==SYS_QZS)||(opt->rnxver>=302&&sys==SYS_CMP)||
         (opt->rnxver>=303&&sys==SYS_IRN)) {
@@ -2492,6 +3169,9 @@ extern int outrnxnavb(FILE *fp, const rnxopt_t *opt, const eph_t *eph)
     outnavf(fp,eph->f2     );
     fprintf(fp,"\n%s",sep  );
     
+    if (eph->type!=NAVT_LNAV) { /* CNAV, CNV1, CNV2 or CNV3 (ver.4) */
+        return outrnxnavb_cnav(fp,eph,sys);
+    }
     outnavf(fp,eph->iode   ); /* GPS/QZS: IODE, GAL: IODnav, BDS: AODE */
     outnavf(fp,eph->crs    );
     outnavf(fp,eph->deln   );
@@ -2602,7 +3282,10 @@ extern int outrnxgnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_GLO,opt,nav);
     out_leaps(fp,SYS_GPS,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_GLO,opt,nav);
+    return 1;
 }
 /* output RINEX GNAV file body -------------------------------------------------
 * output RINEX GNAV (GLONASS navigation data) file body
@@ -2624,6 +3307,10 @@ extern int outrnxgnavb(FILE *fp, const rnxopt_t *opt, const geph_t *geph)
     
     tof=time2gpst(gpst2utc(geph->tof),NULL);      /* v.3: tow in utc */
     if (opt->rnxver<=299) tof=fmod(tof,86400.0);  /* v.2: tod in utc */
+    
+    if (opt->rnxver>=400) { /* nav data record header line (ver.4) */
+        out_navrech(fp,"EPH",SYS_GLO,geph->sat,"FDMA","");
+    }
     
     toe=gpst2utc(geph->toe); /* gpst -> utc */
     time2epoch(toe,ep);
@@ -2664,6 +3351,13 @@ extern int outrnxgnavb(FILE *fp, const rnxopt_t *opt, const geph_t *geph)
 #else
     outnavf(fp,geph->age       );
 #endif    
+    if (opt->rnxver<400) return fprintf(fp,"\n")!=EOF;
+    fprintf(fp,"\n%s",sep      );
+    
+    outnavf(fp,geph->flags     );
+    outnavf(fp,geph->dtaun     );
+    outnavf(fp,geph->sva       );
+    outnavf(fp,geph->hflags    );
     return fprintf(fp,"\n")!=EOF;
 }
 /* output RINEX GEO navigation data file header --------------------------------
@@ -2700,7 +3394,10 @@ extern int outrnxhnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_SBS,opt,nav);
     out_leaps(fp,SYS_GPS,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_SBS,opt,nav);
+    return 1;
 }
 /* output RINEX GEO navigation data file body ----------------------------------
 * output RINEX GEO navigation data file body
@@ -2720,6 +3417,10 @@ extern int outrnxhnavb(FILE *fp, const rnxopt_t *opt, const seph_t *seph)
     if ((satsys(seph->sat,&prn)&opt->navsys)!=SYS_SBS) return 0;
     
     time2epoch(seph->t0,ep);
+    
+    if (opt->rnxver>=400) { /* nav data record header line (ver.4) */
+        out_navrech(fp,"EPH",SYS_SBS,seph->sat,"SBAS","");
+    }
     
     if (opt->rnxver<=299) { /* ver.2 */
         fprintf(fp,"%2d %02d %2.0f %2.0f %2.0f %2.0f %4.1f",prn-100,
@@ -2788,7 +3489,10 @@ extern int outrnxlnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_GAL,opt,nav);
     out_leaps(fp,SYS_GAL,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_GAL,opt,nav);
+    return 1;
 }
 /* output RINEX QZSS navigation data file header -------------------------------
 * output RINEX QZSS navigation data file header 
@@ -2822,7 +3526,10 @@ extern int outrnxqnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_QZS,opt,nav);
     out_leaps(fp,SYS_QZS,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_QZS,opt,nav);
+    return 1;
 }
 /* output RINEX BDS navigation data file header --------------------------------
 * output RINEX BDS navigation data file header 
@@ -2856,7 +3563,10 @@ extern int outrnxcnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_CMP,opt,nav);
     out_leaps(fp,SYS_CMP,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_CMP,opt,nav);
+    return 1;
 }
 /* output RINEX NavIC/IRNSS navigation data file header ------------------------
 * output RINEX NavIC/IRNSS navigation data file header 
@@ -2890,5 +3600,8 @@ extern int outrnxinavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav)
     out_time(fp,SYS_IRN,opt,nav);
     out_leaps(fp,SYS_IRN,opt,nav);
     
-    return fprintf(fp,"%60s%-20s\n","","END OF HEADER")!=EOF;
+    if (fprintf(fp,"%60s%-20s\n","","END OF HEADER")==EOF) return 0;
+    
+    out_navmsgs(fp,SYS_IRN,opt,nav);
+    return 1;
 }

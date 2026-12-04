@@ -142,6 +142,12 @@
 *                           update obs code strings and priority table
 *                           use integer types in stdint.h
 *                           surppress warnings
+*
+*           branch for Pocket SDR
+*           2026/12/04 0.1  add obs codes 1R and 2R of RINEX 4.02
+*                           fix bug on wrong obs code string for CODE_L8I
+*                           support nav message type in cmpeph() and
+*                            uniqeph()
 *-----------------------------------------------------------------------------*/
 #define _POSIX_C_SOURCE 199506
 #include <stdarg.h>
@@ -254,15 +260,15 @@ static char *obscodes[]={       /* observation code strings */
     ""  ,"1C","1P","1W","1Y", "1M","1N","1S","1L","1E", /*  0- 9 */
     "1A","1B","1X","1Z","2C", "2D","2S","2L","2X","2P", /* 10-19 */
     "2W","2Y","2M","2N","5I", "5Q","5X","7I","7Q","7X", /* 20-29 */
-    "6A","6B","6C","6X","6Z", "6S","6L","8L","8Q","8X", /* 30-39 */
+    "6A","6B","6C","6X","6Z", "6S","6L","8I","8Q","8X", /* 30-39 */
     "2I","2Q","6I","6Q","3I", "3Q","3X","1I","1Q","5A", /* 40-49 */
     "5B","5C","9A","9B","9C", "9X","1D","5D","5P","5Z", /* 50-59 */
     "6E","7D","7P","7Z","8D", "8P","4A","4B","4X","6D", /* 60-69 */
-    "6P",""  ,""  ,""  ,""  , ""  ,""  ,""  ,""  ,""    /* 70-79 */
+    "6P","1R","2R",""  ,""  , ""  ,""  ,""  ,""  ,""    /* 70-79 */
 };
 static char codepris[7][MAXFREQ][16]={  /* code priority for each freq-index */
    /*    0         1          2          3         4         5     */
-    {"CPYWMNSL","PYWCMNDLSX","IQX"     ,""       ,""       ,""      ,""}, /* GPS */
+    {"CPYWMNSLR","PYWCMNDLSXR","IQX"   ,""       ,""       ,""      ,""}, /* GPS */
     {"CPABX"   ,"PCABX"     ,"IQX"     ,""       ,""       ,""      ,""}, /* GLO */
     {"CABXZ"   ,"IQX"       ,"IQX"     ,"ABCXZ"  ,"IQX"    ,""      ,""}, /* GAL */
     {"CLSXZ"   ,"LSX"       ,"IQXDPZ"  ,"LSXEZ"  ,""       ,""      ,""}, /* QZS */
@@ -2695,7 +2701,7 @@ static int cmpeph(const void *p1, const void *p2)
     eph_t *q1=(eph_t *)p1,*q2=(eph_t *)p2;
     return q1->ttr.time!=q2->ttr.time?(int)(q1->ttr.time-q2->ttr.time):
            (q1->toe.time!=q2->toe.time?(int)(q1->toe.time-q2->toe.time):
-            q1->sat-q2->sat);
+            (q1->sat!=q2->sat?q1->sat-q2->sat:q1->type-q2->type));
 }
 /* sort and unique ephemeris -------------------------------------------------*/
 static void uniqeph(nav_t *nav)
@@ -2710,8 +2716,11 @@ static void uniqeph(nav_t *nav)
     qsort(nav->eph,nav->n,sizeof(eph_t),cmpeph);
     
     for (i=1,j=0;i<nav->n;i++) {
-        if (nav->eph[i].sat!=nav->eph[j].sat||
-            nav->eph[i].iode!=nav->eph[j].iode) {
+        if (nav->eph[i].sat !=nav->eph[j].sat ||
+            nav->eph[i].type!=nav->eph[j].type||
+            nav->eph[i].iode!=nav->eph[j].iode||
+            (nav->eph[i].iode<0&&
+             timediff(nav->eph[i].toe,nav->eph[j].toe)!=0.0)) {
             nav->eph[++j]=nav->eph[i];
         }
     }

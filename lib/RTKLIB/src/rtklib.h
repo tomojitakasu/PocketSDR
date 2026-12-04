@@ -366,7 +366,18 @@ extern "C" {
 #define CODE_L4X    68                  /* obs code: G1al1OCd+p (GLO) */
 #define CODE_L6D    69                  /* obs code: B3A(D)     (BDS) */
 #define CODE_L6P    70                  /* obs code: B3A(P)     (BDS) */
-#define MAXCODE     70                  /* max number of obs code */
+#define CODE_L1R    71                  /* obs code: L1M(RMP)   (GPS) */
+#define CODE_L2R    72                  /* obs code: L2M(RMP)   (GPS) */
+#define MAXCODE     72                  /* max number of obs code */
+
+#define NAVT_LNAV   0                   /* nav msg type: LNAV,FDMA,I/NAV, */
+                                        /* F/NAV,D1,D2,SBAS */
+#define NAVT_CNAV   1                   /* nav msg type: CNAV (GPS,QZS) */
+#define NAVT_CNV1   2                   /* nav msg type: B-CNAV1 (BDS) */
+#define NAVT_CNV2   3                   /* nav msg type: CNAV-2 (GPS,QZS), */
+                                        /* B-CNAV2 (BDS) */
+#define NAVT_CNV3   4                   /* nav msg type: B-CNAV3 (BDS) */
+#define NSETEPH     5                   /* number of ephemeris sets (NAVT_???) */
 
 #define PMODE_SINGLE 0                  /* positioning mode: single */
 #define PMODE_DGPS   1                  /* positioning mode: DGPS/DGNSS */
@@ -619,6 +630,7 @@ typedef struct {        /* GPS/QZS/GAL broadcast ephemeris type */
     int sat;            /* satellite number */
     int iode,iodc;      /* IODE,IODC */
     int sva;            /* SV accuracy (URA index) */
+                        /* GPS/QZS CNAV,CNV2: URAI_ED, BDS CNV1-3: SISAI_oe */
     int svh;            /* SV health (0:ok) */
     int week;           /* GPS/QZS: gps week, GAL: galileo week */
     int code;           /* GPS/QZS: code on L2 */
@@ -638,7 +650,23 @@ typedef struct {        /* GPS/QZS/GAL broadcast ephemeris type */
                         /* GAL:tgd[0]=BGD_E1E5a,tgd[1]=BGD_E1E5b */
                         /* CMP:tgd[0]=TGD_B1I ,tgd[1]=TGD_B2I/B2b,tgd[2]=TGD_B1Cp */
                         /*     tgd[3]=TGD_B2ap,tgd[4]=ISC_B1Cd   ,tgd[5]=ISC_B2ad */
-    double Adot,ndot;   /* Adot,ndot for CNAV */
+    double Adot,ndot;   /* Adot,ndot for CNAV/CNV1/CNV2/CNV3 */
+    int type;           /* nav message type (NAVT_???) */
+    int sattype;        /* BDS satellite type (1:GEO,2:IGSO,3:MEO) */
+    int sismai;         /* BDS SISMAI */
+    int integ;          /* integrity status flags */
+                        /* GPS/QZS CNAV : bit0=ISF,bit1=L2C phasing,bit2=alert */
+                        /* GPS/QZS CNV2 : bit0=ISF */
+                        /* BDS CNV1     : bit2=DIF,bit1=SIF,bit0=AIF (B1C) */
+                        /* BDS CNV2/CNV3: bit5-3=DIF,SIF,AIF (B2a/B2b), */
+                        /*                bit2-0=DIF,SIF,AIF (B1C) */
+    int sva_ned[3];     /* GPS/QZS: URAI_NED0,URAI_NED1,URAI_NED2 */
+                        /* BDS: SISAI_ocb,SISAI_oc1,SISAI_oc2 */
+    int wnop;           /* GPS/QZS: week number of top */
+    double top;         /* time of prediction (s in week) */
+    double isc[6];      /* GPS/QZS inter-signal corrections (s) */
+                        /* isc[0]=ISC_L1CA,isc[1]=ISC_L2C,isc[2]=ISC_L5I5 */
+                        /* isc[3]=ISC_L5Q5,isc[4]=ISC_L1Cd,isc[5]=ISC_L1Cp */
 } eph_t;
 
 typedef struct {        /* GLONASS broadcast ephemeris type */
@@ -653,6 +681,8 @@ typedef struct {        /* GLONASS broadcast ephemeris type */
     double acc[3];      /* satellite acceleration (ecef) (m/s^2) */
     double taun,gamn;   /* SV clock bias (s)/relative freq bias */
     double dtaun;       /* delay between L1 and L2 (s) */
+    int flags;          /* status flags (rinex 4 ver.) */
+    int hflags;         /* health flags (rinex 4 ver.) */
 } geph_t;
 
 typedef struct {        /* precise ephemeris type */
@@ -811,6 +841,16 @@ typedef struct {        /* SSR correction type */
     uint8_t update;     /* update flag (0:no update,1:update) */
 } ssr_t;
 
+typedef struct {        /* earth orientation parameters type (nav message) */
+    int sys;            /* satellite system (0: no data) */
+    int type;           /* nav message type (NAVT_???) */
+    gtime_t teop;       /* reference epoch of EOP data */
+    gtime_t ttr;        /* transmission time of message */
+    double xp[3];       /* Xp,dXp/dt,d2Xp/dt2 (as,as/day,as/day^2) */
+    double yp[3];       /* Yp,dYp/dt,d2Yp/dt2 (as,as/day,as/day^2) */
+    double dut1[3];     /* dUT1,ddUT1/dt,d2UT1/dt2 (s,s/day,s/day^2) */
+} eop_t;
+
 typedef struct {        /* navigation data type */
     int n,nmax;         /* number of broadcast ephemeris */
     int ng,ngmax;       /* number of glonass ephemeris */
@@ -827,11 +867,13 @@ typedef struct {        /* navigation data type */
     alm_t *alm;         /* almanac data */
     tec_t *tec;         /* tec grid data */
     erp_t  erp;         /* earth rotation parameters */
-    double utc_gps[8];  /* GPS delta-UTC parameters {A0,A1,Tot,WNt,dt_LS,WN_LSF,DN,dt_LSF} */
+    eop_t  eop;         /* earth orientation parameters by nav message */
+    double utc_gps[9];  /* GPS delta-UTC parameters */
+                        /* {A0,A1,Tot,WNt,dt_LS,WN_LSF,DN,dt_LSF,A2} */
     double utc_glo[8];  /* GLONASS UTC time parameters {tau_C,tau_GPS} */
-    double utc_gal[8];  /* Galileo UTC parameters */
-    double utc_qzs[8];  /* QZS UTC parameters */
-    double utc_cmp[8];  /* BeiDou UTC parameters */
+    double utc_gal[9];  /* Galileo UTC parameters */
+    double utc_qzs[9];  /* QZS UTC parameters */
+    double utc_cmp[9];  /* BeiDou UTC parameters */
     double utc_irn[9];  /* IRNSS UTC parameters {A0,A1,Tot,...,dt_LSF,A2} */
     double utc_sbs[4];  /* SBAS UTC parameters */
     double ion_gps[8];  /* GPS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
@@ -839,6 +881,7 @@ typedef struct {        /* navigation data type */
     double ion_qzs[8];  /* QZSS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
     double ion_cmp[8];  /* BeiDou iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
     double ion_irn[8];  /* IRNSS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
+    double ion_bdgim[9]; /* BDS BDGIM iono parameters {alpha1,..,alpha9} */
     int glo_fcn[32];    /* GLONASS FCN + 8 */
     double cbias[MAXSAT][3]; /* satellite DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     double rbias[MAXRCV][2][3]; /* receiver DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
@@ -1582,6 +1625,12 @@ EXPORT int decode_gal_fnav(const uint8_t *buff, eph_t *eph, alm_t *alm,
                            double *ion, double *utc);
 EXPORT int decode_irn_nav(const uint8_t *buff, eph_t *eph, double *ion,
                           double *utc);
+EXPORT int decode_cnav(const uint8_t *buff, int sat, eph_t *eph, double *ion,
+                       double *utc);
+EXPORT int decode_bds_cnv1(const uint8_t *buff, int sat, eph_t *eph,
+                           double *ion, double *utc);
+EXPORT int decode_bds_cnv2(const uint8_t *buff, int sat, eph_t *eph,
+                           double *ion, double *utc);
 
 EXPORT int init_raw   (raw_t *raw, int format);
 EXPORT void free_raw  (raw_t *raw);

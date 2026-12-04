@@ -1924,8 +1924,26 @@ objects. It uses signal ID and satellite system to choose the decoder:
 - GLONASS legacy navigation is decoded by `decode_glostr()`;
 - Galileo I/NAV and F/NAV use `decode_gal_inav()` and `decode_gal_fnav()`;
 - BeiDou D1/D2 use `decode_bds_d1()` and `decode_bds_d2()`;
+- GPS/QZSS CNAV (`L2CM`, `L5I`) is decoded by `decode_cnav()`;
+- BeiDou B-CNAV1 (`B1CD`) is decoded by `decode_bds_cnv1()`;
+- BeiDou B-CNAV2 (`B2AD`) is decoded by `decode_bds_cnv2()`;
 - NavIC uses `decode_irn_nav()`;
 - SBAS messages update SBAS correction state when applicable.
+
+The CNAV-family decoders need several message types to form one
+ephemeris, so `sdr_nav_decode()` keeps one slot per message type in
+`ch->nav->data`: types 10, 11, 30 and 33 for CNAV, types 10, 11, 30, 34
+and 40 for B-CNAV2. B-CNAV1 carries a whole data set in one frame. The
+decode is attempted when the clock message arrives, and the decoder
+rejects the set unless the reference times and the issue of data of all
+message types agree.
+
+Ephemerides are kept in `nav->eph[]` as `NSETEPH` sets indexed by the
+navigation message type (`NAVT_LNAV`, `NAVT_CNAV`, `NAVT_CNV1`,
+`NAVT_CNV2`, `NAVT_CNV3`), so a CNAV ephemeris never overwrites the LNAV
+one of the same satellite. `setseleph()` selects which set `pntpos()`
+uses. RTCM3 navigation messages are emitted for the legacy sets only,
+because RTCM3 has no CNAV message types.
 
 When a valid ephemeris is accepted, the receiver logs `$EPH`-style information
 through `out_log_eph()` and can emit RTCM3 navigation messages through the RTCM

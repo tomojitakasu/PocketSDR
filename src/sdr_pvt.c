@@ -296,6 +296,9 @@ static void out_log_sat(double time, int sat, const sol_t *sol,
 //      $EPH,time,sat,sig,IODE,IODC,SVA,SVH,Toe,Toc,Ttr,A,e,i0,OMEGA0,omega,M0,
 //        delta-n,OMEGAdot,Idot,Crc,Crs,Cuc,Cus,Cic,Cis,Toes,Fit,Af0,Af1,Af2,
 //        TGD,code,flag (GPS,Galileo,QZSS,BeiDou,NavIC)
+//      ...,type,Adot,ndot,Top,WNop,sattype,SISMAI,integ,SVA-NED0,
+//        SVA-NED1,SVA-NED2,TGD1,...,TGD5,ISC0,...,ISC5 (appended for
+//        CNAV, CNV1, CNV2 and CNV3)
 //      $EPH,time,sat,sig,tb,fcn,SVH,SVA,age,Toe,Tof,pos-x,pos-y,pos-z,vel-x,
 //        vel-y,vel-z,acc-x,acc-y,acc-z,tau-n,gamma-n,delta-tau-n (GLONASS)
 //      
@@ -311,14 +314,26 @@ static void out_log_eph(double time, const char *sat, const char *sig,
     
     if (sat[0] != 'R') {
         const eph_t *eph = (const eph_t *)p;
-        snprintf(buff, sizeof(buff), "%d,%d,%d,%d,%d,%d,%d,%.14E,%.14E,%.14E,"
-            "%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,"
-            "%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%d,%d", eph->iode,
+        int n = snprintf(buff, sizeof(buff),
+            "%d,%d,%d,%d,%d,%d,%d,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,"
+            "%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,"
+            "%.14E,%.14E,%.14E,%.14E,%d,%d", eph->iode,
             eph->iodc, eph->sva, eph->svh, (int)eph->toe.time, (int)eph->toc.time,
             (int)eph->ttr.time, eph->A, eph->e, eph->i0, eph->OMG0, eph->omg,
             eph->M0, eph->deln, eph->OMGd, eph->idot, eph->crc, eph->crs,
             eph->cuc, eph->cus, eph->cic, eph->cis, eph->toes, eph->fit,
             eph->f0, eph->f1, eph->f2, eph->tgd[0], eph->code, eph->flag);
+        
+        if (eph->type != NAVT_LNAV) { // CNAV, CNV1, CNV2 or CNV3
+            snprintf(buff + n, sizeof(buff) - n, ",%d,%.14E,%.14E,"
+                "%.14E,%d,%d,%d,%d,%d,%d,%d,%.14E,%.14E,%.14E,%.14E,"
+                "%.14E,%.14E,%.14E,%.14E,%.14E,%.14E,%.14E", eph->type,
+                eph->Adot, eph->ndot, eph->top, eph->wnop, eph->sattype,
+                eph->sismai, eph->integ, eph->sva_ned[0], eph->sva_ned[1],
+                eph->sva_ned[2], eph->tgd[1], eph->tgd[2], eph->tgd[3],
+                eph->tgd[4], eph->tgd[5], eph->isc[0], eph->isc[1],
+                eph->isc[2], eph->isc[3], eph->isc[4], eph->isc[5]);
+        }
     } else {
         const geph_t *geph = (const geph_t *)p;
         snprintf(buff, sizeof(buff), "%d,%d,%d,%d,%d,%d,%d,%.14E,%.14E,%.14E,"
@@ -704,8 +719,8 @@ sdr_pvt_t *sdr_pvt_new(sdr_rcv_t *rcv)
     pvt->obs->data = (obsd_t *)sdr_malloc(sizeof(obsd_t) * MAX_NOBS);
     pvt->obs->nmax = MAX_NOBS;
     pvt->nav = (nav_t *)sdr_malloc(sizeof(nav_t));
-    pvt->nav->eph = (eph_t *)sdr_malloc(sizeof(eph_t) * MAXSAT * 4);
-    pvt->nav->n = pvt->nav->nmax = MAXSAT * 4;
+    pvt->nav->eph = (eph_t *)sdr_malloc(sizeof(eph_t) * MAXSAT * NSETEPH);
+    pvt->nav->n = pvt->nav->nmax = MAXSAT * NSETEPH;
     pvt->nav->geph = (geph_t *)sdr_malloc(sizeof(geph_t) * MAXPRNGLO);
     pvt->nav->ng = pvt->nav->ngmax = MAXPRNGLO;
     pvt->nav->seph = (seph_t *)sdr_malloc(sizeof(seph_t) * NSATSBS * 2);
@@ -1028,6 +1043,19 @@ void sdr_pvt_udnav(sdr_pvt_t *pvt, sdr_ch_t *ch)
             out_log_alm_sys(ch->time, ch->sig, pvt->nav,
                 sys == SYS_QZS ? SYS_QZS : SYS_GPS);
         }
+    } else if (!strcmp(ch->sig, "L2CM") || !strcmp(ch->sig, "L5I")) { // CNAV
+        eph_t *eph = pvt->nav->eph + MAXSAT * NAVT_CNAV + sat - 1;
+        if (ch->nav->type == 30) { // clock, iono and group delay
+            decode_cnav(data, sat, NULL, sys == SYS_QZS ?
+                pvt->nav->ion_qzs : pvt->nav->ion_gps, NULL);
+            if (decode_cnav(data, sat, eph, NULL, NULL)) {
+                out_log_eph(ch->time, ch->sat, ch->sig, eph);
+                pvt->count[2]++;
+            }
+        } else if (ch->nav->type == 33) { // UTC parameters
+            decode_cnav(data, sat, NULL, NULL, sys == SYS_QZS ?
+                pvt->nav->utc_qzs : pvt->nav->utc_gps);
+        }
     } else if (!strcmp(ch->sig, "G1CA") || !strcmp(ch->sig, "G2CA")) { // GLO NAV
         pvt->nav->geph[prn-1].tof = pvt->time;
         if (ch->nav->type == 4 && test_nav_glo(ch) &&
@@ -1105,6 +1133,27 @@ void sdr_pvt_udnav(sdr_pvt_t *pvt, sdr_ch_t *ch)
                 decode_bds_d2(data, NULL, pvt->nav->alm, NULL)) {
                 out_log_alm_sys(ch->time, ch->sig, pvt->nav, SYS_CMP);
             }
+        }
+    } else if (!strcmp(ch->sig, "B1CD")) { // BDS B-CNAV1
+        eph_t *eph = pvt->nav->eph + MAXSAT * NAVT_CNV1 + sat - 1;
+        if (ch->nav->type == 1) { // subframe 3 page type 1
+            decode_bds_cnv1(data, sat, NULL, pvt->nav->ion_bdgim,
+                pvt->nav->utc_cmp);
+            if (decode_bds_cnv1(data, sat, eph, NULL, NULL)) {
+                out_log_eph(ch->time, ch->sat, ch->sig, eph);
+                pvt->count[2]++;
+            }
+        }
+    } else if (!strcmp(ch->sig, "B2AD")) { // BDS B-CNAV2
+        eph_t *eph = pvt->nav->eph + MAXSAT * NAVT_CNV2 + sat - 1;
+        if (ch->nav->type == 30) { // clock, iono and group delay
+            decode_bds_cnv2(data, sat, NULL, pvt->nav->ion_bdgim, NULL);
+            if (decode_bds_cnv2(data, sat, eph, NULL, NULL)) {
+                out_log_eph(ch->time, ch->sat, ch->sig, eph);
+                pvt->count[2]++;
+            }
+        } else if (ch->nav->type == 34) { // clock and UTC parameters
+            decode_bds_cnv2(data, sat, NULL, NULL, pvt->nav->utc_cmp);
         }
     } else if (!strcmp(ch->sig, "I5S") || !strcmp(ch->sig, "ISS")) { // NavIC NAV
         if (ch->nav->type == 2 &&

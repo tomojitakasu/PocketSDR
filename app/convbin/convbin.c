@@ -54,6 +54,8 @@
 *                           - support RTCM3 MSM signal ID extenstions
 *                           - disable sbas log output as default
 *                           - disable globbing of file path for Windows
+*           2026/12/04 1.23 support RINEX 4.02
+*                           - fix bug on wrong rinex version by option -v
 *-----------------------------------------------------------------------------*/
 #include <stdio.h>
 #include <stdlib.h>
@@ -150,7 +152,7 @@ static const char *help[]={
 "     -ha ant      RINEX header: antenna number and type separated by /",
 "     -hp pos      RINEX header: approx position x/y/z separated by /",
 "     -hd delta    RINEX header: antenna delta h/e/n separated by /",
-"     -v ver       RINEX version [3.05]",
+"     -v ver       RINEX version (2.11,...,3.05,4.00,4.01,4.02) [3.05]",
 "     -xd          Exclude Doppler frequency in RINEX OBS file [off]",
 "     -xs          Exclude SNR in RINEX OBS file [off]",
 "     -oi          Include iono correction in RINEX NAV header [off]",
@@ -575,7 +577,7 @@ static int cmdopts(int argc, char **argv, rnxopt_t *opt, char **ifile,
             }
         }
         else if (!strcmp(argv[i],"-v" )&&i+1<argc) {
-            opt->rnxver=(int)(atof(argv[++i])*100.0);
+            opt->rnxver=(int)(atof(argv[++i])*100.0+0.5);
         }
         else if (!strcmp(argv[i],"-xd")) {
             opt->obstype&=~OBSTYPE_DOP;

@@ -697,7 +697,8 @@ convbin [option ...] file
 
 ### Description
 
-Convert receiver-binary log files, RTCM streams, and RINEX files to RINEX OBS / NAV / SBAS files. Pocket SDR's `convbin` is the RTKLIB `convbin` with extensions for RTCM3 array-mode conversion, MSM signal-ID extensions, and a default RINEX version of 3.05.
+Convert receiver-binary log files, RTCM streams, and RINEX files to RINEX OBS / NAV / SBAS files. Pocket SDR's `convbin` is the RTKLIB `convbin` with extensions for RTCM3 array-mode conversion, MSM signal-ID extensions, and a default RINEX version of 3.05. RINEX
+versions 2.11 to 4.02 can be written.
 
 The full option list is long; only the most-used options are summarized below. For the complete option list and per-format message lists, run `convbin -h`.
 
@@ -706,7 +707,10 @@ The full option list is long; only the most-used options are summarized below. F
 - `-r format`
   - Input format. One of `rtcm2`, `rtcm3`, `nov`, `oem3`, `ubx`, `ss2`, `hemis`, `stq`, `javad`, `nvs`, `binex`, `rt17`, `sbf`, `rinex`. Auto-detected from the file extension if omitted.
 - `-v ver`
-  - Output RINEX version (e.g. `3.05`, `3.04`, `2.11`). [`3.05`]
+  - Output RINEX version (e.g. `4.02`, `3.05`, `3.04`, `2.11`). [`3.05`]
+  - `4.00` and later write the navigation data record header lines
+    (`> EPH`, `> STO`, `> EOP`, `> ION`) and the CNAV, CNV1, CNV2 and
+    CNV3 navigation message records.
 - `-ts y/m/d h:m:s`, `-te y/m/d h:m:s`, `-ti tint`
   - Start time, end time, observation interval (s).
 - `-f n`

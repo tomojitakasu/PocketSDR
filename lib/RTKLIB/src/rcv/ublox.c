@@ -83,6 +83,9 @@
 *                           add option -OUT_QZSSL6
 *           2023/08/04 1.30 support NEO-F10T [6]
 *           2024/02/24 1.31 support ZED-F9P-15B (L5 and NavIC) [7]
+*
+*           branch for Pocket SDR
+*           2026/12/04 0.1  rename decode_cnav() as decode_bds_nav()
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -884,7 +887,7 @@ static int decode_enav(raw_t *raw, int sat, int off)
     return 2;
 }
 /* decode BDS navigation data ------------------------------------------------*/
-static int decode_cnav(raw_t *raw, int sat, int off)
+static int decode_bds_nav(raw_t *raw, int sat, int off)
 {
     eph_t eph={0};
     double ion[8],utc[8];
@@ -1102,7 +1105,7 @@ static int decode_rxmsfrbx(raw_t *raw)
         case SYS_GPS: return decode_nav (raw,sat,8);
         case SYS_QZS: return decode_nav (raw,sat,8);
         case SYS_GAL: return decode_enav(raw,sat,8);
-        case SYS_CMP: return decode_cnav(raw,sat,8);
+        case SYS_CMP: return decode_bds_nav(raw,sat,8);
         case SYS_GLO: return decode_gnav(raw,sat,8,U1(p+3));
         case SYS_IRN: return decode_inav(raw,sat,8);
         case SYS_SBS: return decode_snav(raw,prn,8);
@@ -1132,7 +1135,7 @@ static int decode_trksfrbx(raw_t *raw)
         case SYS_GPS: return decode_nav (raw,sat,13);
         case SYS_QZS: return decode_nav (raw,sat,13);
         case SYS_GAL: return decode_enav(raw,sat,13);
-        case SYS_CMP: return decode_cnav(raw,sat,13);
+        case SYS_CMP: return decode_bds_nav(raw,sat,13);
         case SYS_GLO: return decode_gnav(raw,sat,13,U1(p+4));
         case SYS_SBS: return decode_snav(raw,sat,13);
     }

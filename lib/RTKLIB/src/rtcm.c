@@ -44,6 +44,9 @@
 *                           delete references [2]-[6],[8],[9],[11]-[14]
 *                           update reference [17]
 *                           use integer types in stdint.h
+*
+*           branch for Pocket SDR
+*           2026/12/04 0.1  allocate NSETEPH ephemeris sets in init_rtcm()
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -107,16 +110,16 @@ extern int init_rtcm(rtcm_t *rtcm)
     
     /* reallocate memory for observation and ephemeris buffer */
     if (!(rtcm->obs.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
-        !(rtcm->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2))||
+        !(rtcm->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*NSETEPH))||
         !(rtcm->nav.geph=(geph_t *)malloc(sizeof(geph_t)*MAXPRNGLO))) {
         free_rtcm(rtcm);
         return 0;
     }
     rtcm->obs.n=0;
-    rtcm->nav.n=MAXSAT*2;
+    rtcm->nav.n=MAXSAT*NSETEPH;
     rtcm->nav.ng=MAXPRNGLO;
     for (i=0;i<MAXOBS   ;i++) rtcm->obs.data[i]=data0;
-    for (i=0;i<MAXSAT*2 ;i++) rtcm->nav.eph [i]=eph0;
+    for (i=0;i<MAXSAT*NSETEPH;i++) rtcm->nav.eph [i]=eph0;
     for (i=0;i<MAXPRNGLO;i++) rtcm->nav.geph[i]=geph0;
     return 1;
 }

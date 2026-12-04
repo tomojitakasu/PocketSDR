@@ -25,6 +25,10 @@
 *         Navigation office, February, 2019
 *     [10] RTCM Standard 10403.3, Differential GNSS (Global Navigation
 *         Satellite Systems) Services - version 3, October 7, 2016
+*     [11] BeiDou navigation satellite system signal in space interface control
+*         document open service signal B1C (version 1.0), December, 2017
+*     [12] BeiDou navigation satellite system signal in space interface control
+*         document open service signal B2a (version 1.0), December, 2017
 *
 * version : $Revision:$ $Date:$
 * history : 2010/07/28 1.1  moved from rtkcmn.c
@@ -73,6 +77,9 @@
 *
 *           branch for Pocket SDR
 *           2026/06/01 0.1  add api galm2pos() for glonass almanac
+*           2026/12/04 0.2  support CNAV/CNV1/CNV2/CNV3 orbit model in
+*                            eph2pos() and their selection in seleph()
+*                           add references [11] and [12]
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -105,6 +112,7 @@
 #define MAXAGESSR_HRCLK 10.0      /* max age of ssr high-rate clock (s) */
 #define STD_BRDCCLK 30.0          /* error of broadcast clock (m) */
 #define STD_GAL_NAPA 500.0        /* error of galileo ephemeris for NAPA (m) */
+#define STD_CMP_SISA 2.4          /* error of bds cnav ephemeris (m) */
 
 #define MAX_ITER_KEPLER 30        /* max number of iteration of Kelpler */
 
@@ -114,11 +122,12 @@ static int eph_sel[]={ /* GPS,GLO,GAL,QZS,BDS,IRN,SBS */
 };
 
 /* variance by ura ephemeris -------------------------------------------------*/
-static double var_uraeph(int sys, int ura)
+static double var_uraeph(int sys, int type, int ura)
 {
-    const double ura_value[]={   
-        2.4,3.4,4.85,6.85,9.65,13.65,24.0,48.0,96.0,192.0,384.0,768.0,1536.0,
-        3072.0,6144.0
+    const double ura_value[]={ /* index -15 to 14 */
+        0.01,0.02,0.03,0.04,0.06,0.08,0.11,0.15,0.21,0.30,0.43,0.60,0.85,1.2,
+        1.7,2.4,3.4,4.85,6.85,9.65,13.65,24.0,48.0,96.0,192.0,384.0,768.0,
+        1536.0,3072.0,6144.0
     };
     if (sys==SYS_GAL) { /* galileo sisa (ref [7] 5.1.11) */
         if (ura<= 49) return SQR(ura*0.01);
@@ -127,8 +136,11 @@ static double var_uraeph(int sys, int ura)
         if (ura<=125) return SQR(2.0+(ura-100)*0.16);
         return SQR(STD_GAL_NAPA);
     }
-    else { /* gps ura (ref [1] 20.3.3.3.1.1) */
-        return ura<0||14<ura?SQR(6144.0):SQR(ura_value[ura]);
+    else if (sys==SYS_CMP&&type!=NAVT_LNAV) {
+        return SQR(STD_CMP_SISA); /* SISAI_oe undefined in ref [11],[12] */
+    }
+    else { /* gps ura or ura_ed (ref [1] 20.3.3.3.1.1, 30.3.3.1.1.4) */
+        return ura<-15||14<ura?SQR(6144.0):SQR(ura_value[ura+15]);
     }
 }
 /* variance by ura ssr (ref [10] table 3.3-1 DF389) --------------------------*/
@@ -274,7 +286,7 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
                     double *var)
 {
     double tk,M,E,Ek,sinE,cosE,u,r,i,O,sin2u,cos2u,x,y,sinO,cosO,cosi,mu,omge;
-    double xg,yg,zg,sino,coso;
+    double xg,yg,zg,sino,coso,A;
     int n,sys,prn;
     
     trace(4,"eph2pos : time=%s sat=%2d\n",time_str(time,3),eph->sat);
@@ -290,7 +302,9 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
         case SYS_CMP: mu=MU_CMP; omge=OMGE_CMP; break;
         default:      mu=MU_GPS; omge=OMGE;     break;
     }
-    M=eph->M0+(sqrt(mu/(eph->A*eph->A*eph->A))+eph->deln)*tk;
+    /* quasi-keplerian orbit for CNAV/CNV1/CNV2/CNV3 (ref [1] 30.3.3.1.3) */
+    A=eph->A+eph->Adot*tk;
+    M=eph->M0+(sqrt(mu/(eph->A*eph->A*eph->A))+eph->deln+0.5*eph->ndot*tk)*tk;
     
     for (n=0,E=M,Ek=0.0;fabs(E-Ek)>RTOL_KEPLER&&n<MAX_ITER_KEPLER;n++) {
         Ek=E; E-=(E-eph->e*sin(E)-M)/(1.0-eph->e*cos(E));
@@ -304,7 +318,7 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
     trace(4,"kepler: sat=%2d e=%8.5f n=%2d del=%10.3e\n",eph->sat,eph->e,n,E-Ek);
     
     u=atan2(sqrt(1.0-eph->e*eph->e)*sinE,cosE-eph->e)+eph->omg;
-    r=eph->A*(1.0-eph->e*cosE);
+    r=A*(1.0-eph->e*cosE);
     i=eph->i0+eph->idot*tk;
     sin2u=sin(2.0*u); cos2u=cos(2.0*u);
     u+=eph->cus*sin2u+eph->cuc*cos2u;
@@ -335,10 +349,10 @@ extern void eph2pos(gtime_t time, const eph_t *eph, double *rs, double *dts,
     *dts=eph->f0+eph->f1*tk+eph->f2*tk*tk;
     
     /* relativity correction */
-    *dts-=2.0*sqrt(mu*eph->A)*eph->e*sinE/SQR(CLIGHT);
+    *dts-=2.0*sqrt(mu*A)*eph->e*sinE/SQR(CLIGHT);
     
     /* position and clock error variance */
-    *var=var_uraeph(sys,eph->sva);
+    *var=var_uraeph(sys,eph->type,eph->sva);
 }
 /* glonass orbit differential equations --------------------------------------*/
 static void deq(const double *x, double *xdot, const double *acc)
@@ -471,13 +485,13 @@ extern void seph2pos(gtime_t time, const seph_t *seph, double *rs, double *dts,
     }
     *dts=seph->af0+seph->af1*t;
     
-    *var=var_uraeph(SYS_SBS,seph->sva);
+    *var=var_uraeph(SYS_SBS,NAVT_LNAV,seph->sva);
 }
 /* select ephememeris --------------------------------------------------------*/
 static eph_t *seleph(gtime_t time, int sat, int iode, const nav_t *nav)
 {
     double t,tmax,tmin;
-    int i,j=-1,sys,sel;
+    int i,j=-1,sys,sel=0;
     
     trace(4,"seleph  : time=%s sat=%2d iode=%d\n",time_str(time,3),sat,iode);
     
@@ -501,6 +515,7 @@ static eph_t *seleph(gtime_t time, int sat, int iode, const nav_t *nav)
             if (sel==1&&!(nav->eph[i].code&(1<<8))) continue; /* F/NAV */
             if (timediff(nav->eph[i].toe,time)>=0.0) continue; /* AOD<=0 */
         }
+        else if (nav->eph[i].type!=sel) continue; /* nav message type */
         if ((t=fabs(timediff(nav->eph[i].toe,time)))>tmax) continue;
         if (iode>=0) return nav->eph+i;
         if (t<=tmin) {j=i; tmin=t;} /* toe closest to time */
@@ -867,9 +882,12 @@ extern void satposs(gtime_t teph, const obsd_t *obs, int n, const nav_t *nav,
 * F/NAV. Call it before calling satpos(),satposs() to use unselected one.
 * args   : int    sys       I   satellite system (SYS_???)
 *          int    sel       I   selection of ephemeris
-*                                 GPS,QZS : 0:LNAV ,1:CNAV  (default: LNAV)
-*                                 GAL     : 0:I/NAV,1:F/NAV (default: I/NAV)
+*                                 GPS,QZS : NAVT_LNAV,NAVT_CNAV,NAVT_CNV2
+*                                 BDS     : NAVT_LNAV,NAVT_CNV1,NAVT_CNV2,
+*                                           NAVT_CNV3
+*                                 GAL     : 0:I/NAV,1:F/NAV
 *                                 others  : undefined
+*                                 (default: NAVT_LNAV (D1/D2 for BDS))
 * return : none
 * notes  : default ephemeris selection for galileo is any.
 *-----------------------------------------------------------------------------*/

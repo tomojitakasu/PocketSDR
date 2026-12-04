@@ -19,6 +19,10 @@
 *     [6] ISRO-IRNSS-ICD-SPS-1.1, Indian Regional Navigation Satellite System
 *         Signal in Space ICD for Standard Positioning Service version 1.1,
 *         August, 2017
+*     [7] BeiDou navigation satellite system signal in space interface control
+*         document open service signal B1C (version 1.0), December, 2017
+*     [8] BeiDou navigation satellite system signal in space interface control
+*         document open service signal B2a (version 1.0), December, 2017
 *
 * version : $Revision:$ $Date:$
 * history : 2009/04/10 1.0  new
@@ -53,6 +57,9 @@
 *           2024/04/03 0.1  delete receiver dependent functions
 *           2025/03/05 0.2  support binex, novatel, ublox, septentrio
 *           2026/06/01 0.3  add almanac decoder functions for GLO,GAL,BDS
+*           2026/12/04 0.4  add API decode_cnav(), decode_bds_cnv1() and
+*                            decode_bds_cnv2()
+*                           add references [7] and [8]
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -65,9 +72,12 @@
 #define P2_28       3.725290298461914E-09 /* 2^-28 */
 #define P2_34       5.820766091346740E-11 /* 2^-34 */
 #define P2_41       4.547473508864641E-13 /* 2^-41 */
+#define P2_44       5.684341886080802E-14 /* 2^-44 */
 #define P2_46       1.421085471520200E-14 /* 2^-46 */
 #define P2_51       4.440892098500626E-16 /* 2^-51 */
+#define P2_57       6.938893903907228E-18 /* 2^-57 */
 #define P2_59       1.734723475976810E-18 /* 2^-59 */
+#define P2_60       8.673617379884035E-19 /* 2^-60 */
 #define P2_66       1.355252715606881E-20 /* 2^-66 */
 #define P2_68       3.388131789017201E-21 /* 2^-68 */
 #define P2P11       2048.0                /* 2^11 */
@@ -75,6 +85,12 @@
 #define P2P14       16384.0               /* 2^14 */
 #define P2P15       32768.0               /* 2^15 */
 #define P2P16       65536.0               /* 2^16 */
+
+#define A_REF_GPS   26559710.0            /* ref semi-major axis (m) [1] */
+#define A_REF_QZS   42164200.0            /* ref semi-major axis (m) [4] */
+#define A_REF_MEO   27906100.0            /* ref semi-major axis (m) [7] */
+#define A_REF_IGSO  42162200.0            /* ref semi-major axis (m) [7] */
+#define OMGD_REF    -2.6E-9               /* ref rate of R.A. (sc/s) */
 
 #define SQR(x)      ((x)*(x))
 
@@ -1574,6 +1590,434 @@ extern int decode_frame(const uint8_t *buff, eph_t *eph, alm_t *alm,
     if (utc&&!decode_frame_utc(buff,utc)) return 0;
     return 1;
 }
+/* get 33 bits unsigned ------------------------------------------------------*/
+static double getbitu33(const uint8_t *buff, int pos)
+{
+    return getbitu(buff,pos,1)*4294967296.0+getbitu(buff,pos+1,32);
+}
+/* get 33 bits two's complement ----------------------------------------------*/
+static double getbits33(const uint8_t *buff, int pos)
+{
+    return getbits(buff,pos,1)*4294967296.0+getbitu(buff,pos+1,32);
+}
+/* resolve ambiguity of modulo-256 week number -------------------------------*/
+static int adj_wnop(int wnop, int week)
+{
+    int d=(week-wnop)%256;
+    if (d<0) d+=256;
+    if (d>128) d-=256;
+    return week-d;
+}
+/* decode GPS/QZSS CNAV ephemeris (ref [1] 30.3.3, [4] 4.3) ------------------*/
+static int decode_cnav_eph(const uint8_t *buff, int sat, eph_t *eph)
+{
+    eph_t eph_sat={0};
+    double aref=satsys(sat,NULL)==SYS_QZS?A_REF_QZS:A_REF_GPS;
+    double tow,toe,toe2,toc,top;
+    int i,type10,type11,type30,week,wnop;
+    
+    trace(4,"decode_cnav_eph: sat=%2d\n",sat);
+    
+    i=8*38*0; /* message type 10 (ephemeris 1) */
+    type10        =getbitu  (buff,i+ 14, 6);
+    tow           =getbitu  (buff,i+ 20,17)*6.0;
+    eph_sat.integ =getbitu  (buff,i+ 37, 1)<<2;     /* alert flag */
+    week          =getbitu  (buff,i+ 38,13);
+    eph_sat.svh   =getbitu  (buff,i+ 51, 3);        /* L1,L2,L5 health */
+    top           =getbitu  (buff,i+ 54,11)*300.0;
+    eph_sat.sva   =getbits  (buff,i+ 65, 5);        /* URAI_ED */
+    toe           =getbitu  (buff,i+ 70,11)*300.0;
+    eph_sat.A     =aref+getbits(buff,i+ 81,26)*P2_9;
+    eph_sat.Adot  =getbits  (buff,i+107,25)*P2_21;
+    eph_sat.deln  =getbits  (buff,i+132,17)*P2_44*SC2RAD;
+    eph_sat.ndot  =getbits  (buff,i+149,23)*P2_57*SC2RAD;
+    eph_sat.M0    =getbits33(buff,i+172    )*P2_32*SC2RAD;
+    eph_sat.e     =getbitu33(buff,i+205    )*P2_34;
+    eph_sat.omg   =getbits33(buff,i+238    )*P2_32*SC2RAD;
+    eph_sat.integ|=getbitu  (buff,i+271, 1);        /* integrity status flag */
+    eph_sat.integ|=getbitu  (buff,i+272, 1)<<1;     /* L2C phasing flag */
+    
+    i=8*38*1; /* message type 11 (ephemeris 2) */
+    type11        =getbitu  (buff,i+ 14, 6);
+    toe2          =getbitu  (buff,i+ 38,11)*300.0;
+    eph_sat.OMG0  =getbits33(buff,i+ 49    )*P2_32*SC2RAD;
+    eph_sat.i0    =getbits33(buff,i+ 82    )*P2_32*SC2RAD;
+    eph_sat.OMGd  =(OMGD_REF+getbits(buff,i+115,17)*P2_44)*SC2RAD;
+    eph_sat.idot  =getbits  (buff,i+132,15)*P2_44*SC2RAD;
+    eph_sat.cis   =getbits  (buff,i+147,16)*P2_30;
+    eph_sat.cic   =getbits  (buff,i+163,16)*P2_30;
+    eph_sat.crs   =getbits  (buff,i+179,24)*P2_8;
+    eph_sat.crc   =getbits  (buff,i+203,24)*P2_8;
+    eph_sat.cus   =getbits  (buff,i+227,21)*P2_30;
+    eph_sat.cuc   =getbits  (buff,i+248,21)*P2_30;
+    
+    i=8*38*2; /* message type 30 (clock, iono and group delay) */
+    type30        =getbitu  (buff,i+ 14, 6);
+    eph_sat.sva_ned[0]=getbits(buff,i+ 49, 5);      /* URAI_NED0 */
+    eph_sat.sva_ned[1]=getbitu(buff,i+ 54, 3);      /* URAI_NED1 */
+    eph_sat.sva_ned[2]=getbitu(buff,i+ 57, 3);      /* URAI_NED2 */
+    toc           =getbitu  (buff,i+ 60,11)*300.0;
+    eph_sat.f0    =getbits  (buff,i+ 71,26)*P2_35;
+    eph_sat.f1    =getbits  (buff,i+ 97,20)*P2_48;
+    eph_sat.f2    =getbits  (buff,i+117,10)*P2_60;
+    eph_sat.tgd[0]=getbits  (buff,i+127,13)*P2_35;  /* TGD */
+    eph_sat.isc[0]=getbits  (buff,i+140,13)*P2_35;  /* ISC_L1CA */
+    eph_sat.isc[1]=getbits  (buff,i+153,13)*P2_35;  /* ISC_L2C */
+    eph_sat.isc[2]=getbits  (buff,i+166,13)*P2_35;  /* ISC_L5I5 */
+    eph_sat.isc[3]=getbits  (buff,i+179,13)*P2_35;  /* ISC_L5Q5 */
+    wnop          =getbitu  (buff,i+256, 8);
+    
+    /* check message types */
+    if (type10!=10||type11!=11||type30!=30) {
+        trace(3,"decode_cnav_eph error: type=%d %d %d\n",type10,type11,type30);
+        return 0;
+    }
+    /* check consistency of toe and toc (ref [1] 30.3.4.4) */
+    if (toe!=toe2||toc!=toe) {
+        trace(3,"decode_cnav_eph error: toe=%.0f %.0f toc=%.0f\n",toe,toe2,toc);
+        return 0;
+    }
+    eph_sat.sat =sat;
+    eph_sat.type=NAVT_CNAV;
+    eph_sat.iode=eph_sat.iodc=-1; /* no IODE/IODC in CNAV */
+    eph_sat.toes=toe;
+    eph_sat.top =top;
+    eph_sat.week=week;
+    eph_sat.ttr =gpst2time(week,tow);
+    if      (toe<tow-302400.0) eph_sat.week++;
+    else if (toe>tow+302400.0) eph_sat.week--;
+    eph_sat.toe=eph_sat.toc=gpst2time(eph_sat.week,toe);
+    eph_sat.wnop=adj_wnop(wnop,eph_sat.week);
+    *eph=eph_sat;
+    return 1;
+}
+/* decode GPS/QZSS CNAV iono parameters --------------------------------------*/
+static int decode_cnav_ion(const uint8_t *buff, double *ion)
+{
+    int i=8*38*2; /* message type 30 */
+    
+    trace(4,"decode_cnav_ion:\n");
+    
+    if (getbitu(buff,i+14,6)!=30) return 0;
+    i+=192;
+    ion[0]=getbits(buff,i,8)*P2_30; i+=8;
+    ion[1]=getbits(buff,i,8)*P2_27; i+=8;
+    ion[2]=getbits(buff,i,8)*P2_24; i+=8;
+    ion[3]=getbits(buff,i,8)*P2_24; i+=8;
+    ion[4]=getbits(buff,i,8)*P2P11; i+=8;
+    ion[5]=getbits(buff,i,8)*P2P14; i+=8;
+    ion[6]=getbits(buff,i,8)*P2P16; i+=8;
+    ion[7]=getbits(buff,i,8)*P2P16;
+    return 1;
+}
+/* decode GPS/QZSS CNAV UTC parameters ---------------------------------------*/
+static int decode_cnav_utc(const uint8_t *buff, double *utc)
+{
+    int i=8*38*3; /* message type 33 */
+    
+    trace(4,"decode_cnav_utc:\n");
+    
+    if (getbitu(buff,i+14,6)!=33) return 0;
+    i+=127;
+    utc[0]=getbits(buff,i,16)*P2_35; i+=16; /* A0 (s) */
+    utc[1]=getbits(buff,i,13)*P2_51; i+=13; /* A1 (s/s) */
+    utc[8]=getbits(buff,i, 7)*P2_68; i+= 7; /* A2 (s/s^2) */
+    utc[4]=getbits(buff,i, 8);       i+= 8; /* dt_LS */
+    utc[2]=getbitu(buff,i,16)*16.0;  i+=16; /* tot (s) */
+    utc[3]=getbitu(buff,i,13);       i+=13; /* WNot */
+    utc[5]=getbitu(buff,i,13);       i+=13; /* WN_LSF */
+    utc[6]=getbitu(buff,i, 4);       i+= 4; /* DN */
+    utc[7]=getbits(buff,i, 8);              /* dt_LSF */
+    return 1;
+}
+/* decode GPS/QZSS CNAV navigation data ----------------------------------------
+* decode GPS/QZSS CNAV navigation data (ref [1] 30.3, [4] 4.3)
+* args   : uint8_t *buff    I   GPS/QZSS CNAV messages (w/o FEC and CRC check)
+*                                 buff[  0- 37]: message type 10 (300 bits)
+*                                 buff[ 38- 75]: message type 11
+*                                 buff[ 76-113]: message type 30
+*                                 buff[114-151]: message type 33
+*          int    sat       I   satellite number
+*          eph_t  *eph      IO  GPS/QZSS ephemeris       (NULL: not output)
+*          double *ion      IO  GPS/QZSS iono parameters (NULL: not output)
+*                                 ion[0-3]: alpha_0,...,alpha_3
+*                                 ion[4-7]: beta_0,...,beta_3
+*          double *utc      IO  GPST/QZSST UTC parameters (NULL: not output)
+*                                 utc[0-3]: A0,A1,tot,WNot(13bit)
+*                                 utc[4-7]: dt_LS,WN_LSF(13bit),DN,dt_LSF
+*                                 utc[8]  : A2
+* return : status (1:ok,0:error or no data)
+* notes  : the ephemeris needs message types 10, 11 and 30 of the same data
+*          set (toe==toc) and utc needs message type 33
+*          utc[] requires 9 elements for A2
+*-----------------------------------------------------------------------------*/
+extern int decode_cnav(const uint8_t *buff, int sat, eph_t *eph, double *ion,
+                       double *utc)
+{
+    trace(4,"decode_cnav: sat=%2d\n",sat);
+    
+    if (!(satsys(sat,NULL)&(SYS_GPS|SYS_QZS))) return 0;
+    
+    if (eph&&!decode_cnav_eph(buff,sat,eph)) return 0;
+    if (ion&&!decode_cnav_ion(buff,ion)) return 0;
+    if (utc&&!decode_cnav_utc(buff,utc)) return 0;
+    return 1;
+}
+/* decode BDS BDGIM iono parameters ------------------------------------------*/
+static void decode_bds_bdgim(const uint8_t *buff, int i, double *ion)
+{
+    int k;
+    
+    ion[0]=getbitu(buff,i,10)*0.125; i+=10; /* alpha1 (TECu) */
+    for (k=1;k<9;k++,i+=8) {
+        ion[k]=getbits(buff,i,8)*0.125;     /* alpha2,...,alpha9 (TECu) */
+    }
+}
+/* decode BDS BDT-UTC time offset parameters ---------------------------------*/
+static void decode_bds_cnv_utc(const uint8_t *buff, int i, double *utc)
+{
+    utc[0]=getbits(buff,i,16)*P2_35; i+=16; /* A0UTC (s) */
+    utc[1]=getbits(buff,i,13)*P2_51; i+=13; /* A1UTC (s/s) */
+    utc[8]=getbits(buff,i, 7)*P2_68; i+= 7; /* A2UTC (s/s^2) */
+    utc[4]=getbits(buff,i, 8);       i+= 8; /* dt_LS */
+    utc[2]=getbitu(buff,i,16)*16.0;  i+=16; /* tot (s) */
+    utc[3]=getbitu(buff,i,13);       i+=13; /* WNot */
+    utc[5]=getbitu(buff,i,13);       i+=13; /* WN_LSF */
+    utc[6]=getbitu(buff,i, 3);       i+= 3; /* DN */
+    utc[7]=getbits(buff,i, 8);              /* dt_LSF */
+}
+/* decode BDS CNAV ephemeris I and II blocks (ref [7], [8]) ------------------*/
+static void decode_bds_cnv_eph1(const uint8_t *buff, int i, eph_t *eph,
+                                double *toe)
+{
+    *toe       =getbitu  (buff,i    ,11)*300.0;
+    eph->sattype=getbitu (buff,i+ 11, 2); /* 1:GEO,2:IGSO,3:MEO */
+    eph->A     =(eph->sattype==3?A_REF_MEO:A_REF_IGSO)+
+                 getbits (buff,i+ 13,26)*P2_9;
+    eph->Adot  =getbits  (buff,i+ 39,25)*P2_21;
+    eph->deln  =getbits  (buff,i+ 64,17)*P2_44*SC2RAD;
+    eph->ndot  =getbits  (buff,i+ 81,23)*P2_57*SC2RAD;
+    eph->M0    =getbits33(buff,i+104    )*P2_32*SC2RAD;
+    eph->e     =getbitu33(buff,i+137    )*P2_34;
+    eph->omg   =getbits33(buff,i+170    )*P2_32*SC2RAD;
+}
+static void decode_bds_cnv_eph2(const uint8_t *buff, int i, eph_t *eph)
+{
+    eph->OMG0  =getbits33(buff,i        )*P2_32*SC2RAD;
+    eph->i0    =getbits33(buff,i+ 33    )*P2_32*SC2RAD;
+    eph->OMGd  =getbits  (buff,i+ 66,19)*P2_44*SC2RAD;
+    eph->idot  =getbits  (buff,i+ 85,15)*P2_44*SC2RAD;
+    eph->cis   =getbits  (buff,i+100,16)*P2_30;
+    eph->cic   =getbits  (buff,i+116,16)*P2_30;
+    eph->crs   =getbits  (buff,i+132,24)*P2_8;
+    eph->crc   =getbits  (buff,i+156,24)*P2_8;
+    eph->cus   =getbits  (buff,i+180,21)*P2_30;
+    eph->cuc   =getbits  (buff,i+201,21)*P2_30;
+}
+/* decode BDS CNAV clock correction block (ref [7], [8]) ---------------------*/
+static void decode_bds_cnv_clk(const uint8_t *buff, int i, eph_t *eph,
+                               double *toc)
+{
+    *toc       =getbitu  (buff,i    ,11)*300.0;
+    eph->f0    =getbits  (buff,i+ 11,25)*P2_34;
+    eph->f1    =getbits  (buff,i+ 36,22)*P2_50;
+    eph->f2    =getbits  (buff,i+ 58,11)*P2_66;
+}
+/* set BDS CNAV ephemeris times ----------------------------------------------*/
+static void set_bds_cnv_time(eph_t *eph, int week, double sow, double toe,
+                             double toc)
+{
+    eph->week=week;
+    eph->ttr =bdt2gpst(bdt2time(week,sow)); /* bdt -> gpst */
+    if      (toe>sow+302400.0) eph->week--;
+    else if (toe<sow-302400.0) eph->week++;
+    eph->toes=toe;
+    eph->toe =bdt2gpst(bdt2time(eph->week,toe));
+    eph->toc =bdt2gpst(bdt2time(eph->week,toc));
+    eph->flag=eph->sattype==1?2:1; /* nav type (1:IGSO/MEO,2:GEO) */
+}
+/* decode BDS B-CNAV1 ephemeris (ref [7] 6.2.3) ------------------------------*/
+static int decode_bds_cnv1_eph(const uint8_t *buff, int sat, eph_t *eph)
+{
+    eph_t eph_sat={0};
+    double sow,toe,toc;
+    int week,soh,page;
+    
+    trace(4,"decode_bds_cnv1_eph: sat=%2d\n",sat);
+    
+    page=getbitu(buff,614,6); /* subframe 3 page ID */
+    
+    /* subframe 3 page type 1 provides SISAI_oe and SISAI_oc of the data set */
+    if (page!=1) {
+        trace(3,"decode_bds_cnv1_eph error: page=%d\n",page);
+        return 0;
+    }
+    soh =getbitu(buff,  6, 8);
+    week=getbitu(buff, 14,13);
+    sow =getbitu(buff, 27, 8)*3600.0+soh*18.0;
+    eph_sat.iodc=getbitu(buff, 35,10);
+    eph_sat.iode=getbitu(buff, 45, 8);
+    decode_bds_cnv_eph1(buff, 53,&eph_sat,&toe);
+    decode_bds_cnv_eph2(buff,256,&eph_sat);
+    decode_bds_cnv_clk (buff,478,&eph_sat,&toc);
+    eph_sat.tgd[3]=getbits(buff,547,12)*P2_34; /* TGD_B2ap */
+    eph_sat.tgd[4]=getbits(buff,559,12)*P2_34; /* ISC_B1Cd */
+    eph_sat.tgd[2]=getbits(buff,571,12)*P2_34; /* TGD_B1Cp */
+    eph_sat.svh  =getbitu(buff,620, 2);        /* HS */
+    eph_sat.integ=getbitu(buff,622, 3);        /* DIF,SIF,AIF (B1C) */
+    eph_sat.sismai=getbitu(buff,625, 4);
+    eph_sat.sva  =getbits(buff,629, 5);        /* SISAI_oe */
+    eph_sat.top  =getbitu(buff,634,11)*300.0;
+    eph_sat.sva_ned[0]=getbits(buff,645, 5);   /* SISAI_ocb */
+    eph_sat.sva_ned[1]=getbitu(buff,650, 3);   /* SISAI_oc1 */
+    eph_sat.sva_ned[2]=getbitu(buff,653, 3);   /* SISAI_oc2 */
+    
+    /* check consistency of IODE and IODC (ref [7] 7.5, 7.6) */
+    if (eph_sat.iode!=(eph_sat.iodc&0xFF)) {
+        trace(3,"decode_bds_cnv1_eph error: iode=%d iodc=%d\n",eph_sat.iode,
+              eph_sat.iodc);
+        return 0;
+    }
+    eph_sat.sat =sat;
+    eph_sat.type=NAVT_CNV1;
+    set_bds_cnv_time(&eph_sat,week,sow,toe,toc);
+    *eph=eph_sat;
+    return 1;
+}
+/* decode BDS B-CNAV1 navigation data ------------------------------------------
+* decode BDS B-CNAV1 navigation data (ref [7] 6.2.3, 7)
+* args   : uint8_t *buff    I   BDS B-CNAV1 frame (w/o FEC and CRC check)
+*                                 buff: PRN(6)+SOH(8)+SF2(600)+SF3(264) bits
+*          int    sat       I   satellite number
+*          eph_t  *eph      IO  BDS ephemeris            (NULL: not output)
+*          double *ion      IO  BDS BDGIM iono parameters (NULL: not output)
+*                                 ion[0-8]: alpha_1,...,alpha_9 (TECu)
+*          double *utc      IO  BDT-UTC parameters       (NULL: not output)
+*                                 utc[0-3]: A0,A1,tot,WNot(13bit)
+*                                 utc[4-7]: dt_LS,WN_LSF(13bit),DN,dt_LSF
+*                                 utc[8]  : A2
+* return : status (1:ok,0:error or no data)
+* notes  : the subframe 3 of the frame needs to be page type 1, which provides
+*          SISAI_oe, SISAI_oc, the iono and the BDT-UTC parameters
+*          ion[] requires 9 elements and utc[] 9 elements
+*-----------------------------------------------------------------------------*/
+extern int decode_bds_cnv1(const uint8_t *buff, int sat, eph_t *eph,
+                           double *ion, double *utc)
+{
+    trace(4,"decode_bds_cnv1: sat=%2d\n",sat);
+    
+    if (satsys(sat,NULL)!=SYS_CMP) return 0;
+    if (getbitu(buff,614,6)!=1) return 0; /* subframe 3 page type 1 */
+    
+    if (eph&&!decode_bds_cnv1_eph(buff,sat,eph)) return 0;
+    if (ion) decode_bds_bdgim(buff,656,ion);
+    if (utc) decode_bds_cnv_utc(buff,730,utc);
+    return 1;
+}
+/* decode BDS B-CNAV2 ephemeris (ref [8] 6.2.3) ------------------------------*/
+static int decode_bds_cnv2_eph(const uint8_t *buff, int sat, eph_t *eph)
+{
+    eph_t eph_sat={0};
+    double sow,sow2,toe,toc;
+    int i,type10,type11,type30,type40,week,iode;
+    
+    trace(4,"decode_bds_cnv2_eph: sat=%2d\n",sat);
+    
+    i=8*36*0; /* message type 10 (ephemeris I) */
+    type10        =getbitu(buff,i+  6, 6);
+    sow           =getbitu(buff,i+ 12,18)*3.0;
+    week          =getbitu(buff,i+ 30,13);
+    eph_sat.integ =getbitu(buff,i+ 43, 3)<<3; /* DIF,SIF,AIF (B2a) */
+    eph_sat.sismai=getbitu(buff,i+ 46, 4);
+    eph_sat.integ|=getbitu(buff,i+ 50, 3);    /* DIF,SIF,AIF (B1C) */
+    iode          =getbitu(buff,i+ 53, 8);
+    decode_bds_cnv_eph1(buff,i+61,&eph_sat,&toe);
+    
+    i=8*36*1; /* message type 11 (ephemeris II) */
+    type11        =getbitu(buff,i+  6, 6);
+    sow2          =getbitu(buff,i+ 12,18)*3.0;
+    eph_sat.svh   =getbitu(buff,i+ 30, 2);    /* HS */
+    decode_bds_cnv_eph2(buff,i+42,&eph_sat);
+    
+    i=8*36*2; /* message type 30 (clock, iono and group delay) */
+    type30        =getbitu(buff,i+  6, 6);
+    decode_bds_cnv_clk(buff,i+42,&eph_sat,&toc);
+    eph_sat.iodc  =getbitu(buff,i+111,10);
+    eph_sat.tgd[3]=getbits(buff,i+121,12)*P2_34; /* TGD_B2ap */
+    eph_sat.tgd[5]=getbits(buff,i+133,12)*P2_34; /* ISC_B2ad */
+    eph_sat.tgd[2]=getbits(buff,i+219,12)*P2_34; /* TGD_B1Cp */
+    
+    i=8*36*4; /* message type 40 (midi almanac) */
+    type40        =getbitu(buff,i+  6, 6);
+    eph_sat.sva   =getbits(buff,i+ 42, 5);    /* SISAI_oe */
+    eph_sat.top   =getbitu(buff,i+ 47,11)*300.0;
+    eph_sat.sva_ned[0]=getbits(buff,i+ 58, 5); /* SISAI_ocb */
+    eph_sat.sva_ned[1]=getbitu(buff,i+ 63, 3); /* SISAI_oc1 */
+    eph_sat.sva_ned[2]=getbitu(buff,i+ 66, 3); /* SISAI_oc2 */
+    
+    /* check message types */
+    if (type10!=10||type11!=11||type30!=30||type40!=40) {
+        trace(3,"decode_bds_cnv2_eph error: type=%d %d %d %d\n",type10,type11,
+              type30,type40);
+        return 0;
+    }
+    /* check message types 10 and 11 are broadcast together (ref [8] 6.2.3) */
+    if (sow2!=sow+3.0) {
+        trace(3,"decode_bds_cnv2_eph error: sow=%.0f %.0f\n",sow,sow2);
+        return 0;
+    }
+    /* check consistency of IODE and IODC (ref [8] 7.4, 7.5) */
+    if (iode!=(eph_sat.iodc&0xFF)) {
+        trace(3,"decode_bds_cnv2_eph error: iode=%d iodc=%d\n",iode,
+              eph_sat.iodc);
+        return 0;
+    }
+    eph_sat.sat =sat;
+    eph_sat.type=NAVT_CNV2;
+    eph_sat.iode=iode;
+    set_bds_cnv_time(&eph_sat,week,sow,toe,toc);
+    *eph=eph_sat;
+    return 1;
+}
+/* decode BDS B-CNAV2 navigation data ------------------------------------------
+* decode BDS B-CNAV2 navigation data (ref [8] 6.2.3, 7)
+* args   : uint8_t *buff    I   BDS B-CNAV2 messages (w/o FEC and CRC check)
+*                                 buff[  0- 35]: message type 10 (288 bits)
+*                                 buff[ 36- 71]: message type 11
+*                                 buff[ 72-107]: message type 30
+*                                 buff[108-143]: message type 34
+*                                 buff[144-179]: message type 40
+*          int    sat       I   satellite number
+*          eph_t  *eph      IO  BDS ephemeris            (NULL: not output)
+*          double *ion      IO  BDS BDGIM iono parameters (NULL: not output)
+*                                 ion[0-8]: alpha_1,...,alpha_9 (TECu)
+*          double *utc      IO  BDT-UTC parameters       (NULL: not output)
+*                                 utc[0-3]: A0,A1,tot,WNot(13bit)
+*                                 utc[4-7]: dt_LS,WN_LSF(13bit),DN,dt_LSF
+*                                 utc[8]  : A2
+* return : status (1:ok,0:error or no data)
+* notes  : the ephemeris needs message types 10, 11, 30 and 40, the iono needs
+*          message type 30 and the BDT-UTC needs message type 34
+*          ion[] requires 9 elements and utc[] 9 elements
+*-----------------------------------------------------------------------------*/
+extern int decode_bds_cnv2(const uint8_t *buff, int sat, eph_t *eph,
+                           double *ion, double *utc)
+{
+    trace(4,"decode_bds_cnv2: sat=%2d\n",sat);
+    
+    if (satsys(sat,NULL)!=SYS_CMP) return 0;
+    
+    if (eph&&!decode_bds_cnv2_eph(buff,sat,eph)) return 0;
+    if (ion) {
+        if (getbitu(buff,8*36*2+6,6)!=30) return 0;
+        decode_bds_bdgim(buff,8*36*2+145,ion);
+    }
+    if (utc) {
+        if (getbitu(buff,8*36*3+6,6)!=34) return 0;
+        decode_bds_cnv_utc(buff,8*36*3+143,utc);
+    }
+    return 1;
+}
 /* initialize receiver raw data control ----------------------------------------
 * initialize receiver raw data control struct and reallocate observation and
 * epheris buffer
@@ -1626,7 +2070,7 @@ extern int init_raw(raw_t *raw, int format)
     
     if (!(raw->obs.data =(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->obuf.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
-        !(raw->nav.eph  =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2))||
+        !(raw->nav.eph  =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*NSETEPH))||
         !(raw->nav.alm  =(alm_t  *)malloc(sizeof(alm_t )*MAXSAT))||
         !(raw->nav.geph =(geph_t *)malloc(sizeof(geph_t)*NSATGLO))||
         !(raw->nav.seph =(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
@@ -1635,13 +2079,13 @@ extern int init_raw(raw_t *raw, int format)
     }
     raw->obs.n =0;
     raw->obuf.n=0;
-    raw->nav.n =MAXSAT*2;
+    raw->nav.n =MAXSAT*NSETEPH;
     raw->nav.na=MAXSAT;
     raw->nav.ng=NSATGLO;
     raw->nav.ns=NSATSBS*2;
     for (i=0;i<MAXOBS   ;i++) raw->obs.data [i]=data0;
     for (i=0;i<MAXOBS   ;i++) raw->obuf.data[i]=data0;
-    for (i=0;i<MAXSAT*2 ;i++) raw->nav.eph  [i]=eph0;
+    for (i=0;i<MAXSAT*NSETEPH;i++) raw->nav.eph  [i]=eph0;
     for (i=0;i<MAXSAT   ;i++) raw->nav.alm  [i]=alm0;
     for (i=0;i<NSATGLO  ;i++) raw->nav.geph [i]=geph0;
     for (i=0;i<NSATSBS*2;i++) raw->nav.seph [i]=seph0;

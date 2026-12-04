@@ -830,7 +830,11 @@ static void decode_CNAV(sdr_ch_t *ch, const uint8_t *bits, int rev)
         }
         update_tow(ch, getbitu(data, 20, 17) * 6.0 + toff);
         ch->nav->type = type; // CNAV message type ID
-        memcpy(ch->nav->data, data, 38); // CNAV message (300 bits)
+        int i = (type == 10) ? 0 : (type == 11) ? 1 : (type == 30) ? 2 :
+                (type == 33) ? 3 : -1;
+        if (i >= 0) { // CNAV message type 10, 11, 30 or 33 (300 bits)
+            memcpy(ch->nav->data + 38 * i, data, 38);
+        }
         ch->nav->stat = 1;
         ch->nav->count[0]++;
         out_log_nav(time, ch->sat, ch->sig, ch->prn, 0, 300, data);
@@ -1988,7 +1992,11 @@ static void decode_BCNV2(sdr_ch_t *ch, const uint8_t *syms, int rev)
             update_tow(ch, tow);
         }
         ch->nav->type = type; // B-CNAV2 message type
-        memcpy(ch->nav->data, data, 36); // B-CNAV2 message (288 bits)
+        int i = (type == 10) ? 0 : (type == 11) ? 1 : (type == 30) ? 2 :
+                (type == 34) ? 3 : (type == 40) ? 4 : -1;
+        if (i >= 0) { // B-CNAV2 message type 10, 11, 30, 34 or 40 (288 bits)
+            memcpy(ch->nav->data + 36 * i, data, 36);
+        }
         ch->nav->stat = 1;
         ch->nav->count[0]++;
         out_log_nav(time, ch->sat, ch->sig, ch->prn, nerr, 288, data);

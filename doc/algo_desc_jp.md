@@ -1283,8 +1283,15 @@ $$
 - **GLONASS レガシー航法データ**：`decode_glostr()`
 - **Galileo I/NAV・F/NAV**：`decode_gal_inav()` および `decode_gal_fnav()`
 - **BeiDou D1 / D2**：`decode_bds_d1()` および `decode_bds_d2()`
+- **GPS / QZSS CNAV (`L2CM`, `L5I`)**：`decode_cnav()`
+- **BeiDou B-CNAV1 (`B1CD`)**：`decode_bds_cnv1()`
+- **BeiDou B-CNAV2 (`B2AD`)**：`decode_bds_cnv2()`
 - **NavIC**：`decode_irn_nav()`
 - **SBAS**：該当メッセージに対して SBAS 補正状態を更新
+
+CNAV 系のデコーダは 1 組のエフェメリスを構成するために複数のメッセージ種別を必要とするため、`sdr_nav_decode()` は `ch->nav->data` にメッセージ種別ごとのスロットを確保する (CNAV は種別 10, 11, 30, 33、B-CNAV2 は種別 10, 11, 30, 34, 40)。B-CNAV1 は 1 フレームに 1 データセットが収まる。復号はクロックメッセージの受信時に試行し、全メッセージ種別の基準時刻とデータ発行番号が一致しない場合はそのデータセットを破棄する。
+
+エフェメリスは `nav->eph[]` に航法メッセージ種別 (`NAVT_LNAV`、`NAVT_CNAV`、`NAVT_CNV1`、`NAVT_CNV2`、`NAVT_CNV3`) で索引される `NSETEPH` 組として保持するので、CNAV のエフェメリスが同一衛星の LNAV のものを上書きすることはない。`pntpos()` が使用する組は `setseleph()` で選択する。RTCM3 には CNAV のメッセージ種別が無いため、RTCM3 航法メッセージはレガシーの組に対してのみ出力する。
 
 有効なエフェメリスが受理されると、`out_log_eph()` により `$EPH` 形式でログ出力し、設定されていれば RTCM ストリームへ RTCM3 航法メッセージも送出する。航法データカウンタ `pvt->count[2]` は更新が受理された場合にのみインクリメントされる。
 
