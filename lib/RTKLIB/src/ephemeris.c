@@ -79,6 +79,8 @@
 *           2026/06/01 0.1  add api galm2pos() for glonass almanac
 *           2026/12/04 0.2  support CNAV/CNV1/CNV2/CNV3 orbit model in
 *                            eph2pos() and their selection in seleph()
+*                           use any nav message type in seleph() if no
+*                            ephemeris with the selected type
 *                           add references [11] and [12]
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
@@ -491,7 +493,7 @@ extern void seph2pos(gtime_t time, const seph_t *seph, double *rs, double *dts,
 static eph_t *seleph(gtime_t time, int sat, int iode, const nav_t *nav)
 {
     double t,tmax,tmin;
-    int i,j=-1,sys,sel=0;
+    int i,j=-1,sys,sel=0,pass;
     
     trace(4,"seleph  : time=%s sat=%2d iode=%d\n",time_str(time,3),sat,iode);
     
@@ -506,19 +508,23 @@ static eph_t *seleph(gtime_t time, int sat, int iode, const nav_t *nav)
     }
     tmin=tmax+1.0;
     
-    for (i=0;i<nav->n;i++) {
-        if (nav->eph[i].sat!=sat) continue;
-        if (iode>=0&&nav->eph[i].iode!=iode) continue;
-        if (sys==SYS_GAL) {
-            sel=getseleph(SYS_GAL);
-            if (sel==0&&!(nav->eph[i].code&(1<<9))) continue; /* I/NAV */
-            if (sel==1&&!(nav->eph[i].code&(1<<8))) continue; /* F/NAV */
-            if (timediff(nav->eph[i].toe,time)>=0.0) continue; /* AOD<=0 */
+    /* pass 0: selected nav message type, pass 1: any nav message type */
+    for (pass=0;pass<(iode<0?2:1)&&j<0;pass++) {
+        for (i=0;i<nav->n;i++) {
+            if (nav->eph[i].sat!=sat) continue;
+            if (iode>=0&&nav->eph[i].iode!=iode) continue;
+            if (sys==SYS_GAL) {
+                if (pass==0) {
+                    if (sel==0&&!(nav->eph[i].code&(1<<9))) continue; /* I/NAV */
+                    if (sel==1&&!(nav->eph[i].code&(1<<8))) continue; /* F/NAV */
+                }
+                if (timediff(nav->eph[i].toe,time)>=0.0) continue; /* AOD<=0 */
+            }
+            else if (pass==0&&nav->eph[i].type!=sel) continue; /* nav type */
+            if ((t=fabs(timediff(nav->eph[i].toe,time)))>tmax) continue;
+            if (iode>=0) return nav->eph+i;
+            if (t<=tmin) {j=i; tmin=t;} /* toe closest to time */
         }
-        else if (nav->eph[i].type!=sel) continue; /* nav message type */
-        if ((t=fabs(timediff(nav->eph[i].toe,time)))>tmax) continue;
-        if (iode>=0) return nav->eph+i;
-        if (t<=tmin) {j=i; tmin=t;} /* toe closest to time */
     }
     if (iode>=0||j<0) {
         trace(4,"no broadcast ephemeris: %s sat=%2d iode=%3d\n",
@@ -890,6 +896,8 @@ extern void satposs(gtime_t teph, const obsd_t *obs, int n, const nav_t *nav,
 *                                 (default: NAVT_LNAV (D1/D2 for BDS))
 * return : none
 * notes  : default ephemeris selection for galileo is any.
+*          if no ephemeris with the selected type is available for a satellite,
+*          ephemeris with the other types is used.
 *-----------------------------------------------------------------------------*/
 extern void setseleph(int sys, int sel)
 {

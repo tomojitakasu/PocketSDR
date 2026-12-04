@@ -1942,8 +1942,11 @@ Ephemerides are kept in `nav->eph[]` as `NSETEPH` sets indexed by the
 navigation message type (`NAVT_LNAV`, `NAVT_CNAV`, `NAVT_CNV1`,
 `NAVT_CNV2`, `NAVT_CNV3`), so a CNAV ephemeris never overwrites the LNAV
 one of the same satellite. `setseleph()` selects which set `pntpos()`
-uses. RTCM3 navigation messages are emitted for the legacy sets only,
-because RTCM3 has no CNAV message types.
+uses, the legacy set by default. A satellite with no ephemeris in the
+selected set falls back to the other sets, so a satellite tracked on a
+CNAV-family signal only (B1CD alone, for example) still contributes to
+the position solution. RTCM3 navigation messages are emitted for the
+legacy sets only, because RTCM3 has no CNAV message types.
 
 When a valid ephemeris is accepted, the receiver logs `$EPH`-style information
 through `out_log_eph()` and can emit RTCM3 navigation messages through the RTCM
