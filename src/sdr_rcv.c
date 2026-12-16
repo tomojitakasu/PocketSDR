@@ -2326,10 +2326,13 @@ void sdr_rcv_setopt(const char *opt, double value)
     extern double sdr_t_acq_ext, sdr_t_coh, sdr_thres_cn0_ext;
     extern double sdr_t_dll, sdr_b_dll, sdr_b_pll, sdr_b_fll_w, sdr_b_fll_n;
     extern double sdr_max_dop, sdr_thres_cn0_l, sdr_thres_cn0_u, sdr_thres_pli;
+    extern double sdr_t_lock_pvt, sdr_err_cn0;
     extern int sdr_bump_jump, sdr_lost_th;
     if      (!strcmp(opt, "epoch"      )) sdr_epoch       = value;
     else if (!strcmp(opt, "lag_epoch"  )) sdr_lag_epoch   = value;
     else if (!strcmp(opt, "el_mask"    )) sdr_el_mask     = value;
+    else if (!strcmp(opt, "t_lock_pvt" )) sdr_t_lock_pvt  = value;
+    else if (!strcmp(opt, "err_cn0"    )) sdr_err_cn0     = value;
     else if (!strcmp(opt, "sp_corr"    )) sdr_sp_corr     = value;
     else if (!strcmp(opt, "t_acq"      )) sdr_t_acq       = value;
     else if (!strcmp(opt, "t_acq_ext"  ) && value > 0.0) sdr_t_acq_ext = value;

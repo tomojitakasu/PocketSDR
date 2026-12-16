@@ -11,6 +11,8 @@
 #define TMP_IFDATA   "tmp_test_rcv_if.bin"
 
 extern double sdr_epoch;
+extern double sdr_t_lock_pvt;
+extern double sdr_err_cn0;
 extern double sdr_t_acq;
 extern double sdr_t_acq_ext;
 extern double sdr_t_coh;
@@ -350,6 +352,10 @@ static void test_sdr_rcv_setopt_api(void)
     sdr_rcv_setopt("thres_cn0_ext", 29.0);
     sdr_rcv_setopt("max_acq", 7.0);
     sdr_rcv_setopt("bump_jump", 1.0);
+    sdr_rcv_setopt("t_lock_pvt", 10.0);
+    sdr_rcv_setopt("err_cn0", 3.0);
+    TEST_ASSERT_NEAR(10.0, sdr_t_lock_pvt, 1e-12);
+    TEST_ASSERT_NEAR(3.0, sdr_err_cn0, 1e-12);
     TEST_ASSERT_NEAR(0.2, sdr_epoch, 1e-12);
     TEST_ASSERT_NEAR(0.04, sdr_t_acq, 1e-12);
     TEST_ASSERT_NEAR(0.12, sdr_t_acq_ext, 1e-12);
@@ -358,6 +364,8 @@ static void test_sdr_rcv_setopt_api(void)
     TEST_ASSERT_NEAR(7.0, sdr_max_acq, 1e-12);
     TEST_ASSERT_EQ_INT(1, sdr_bump_jump);
     
+    sdr_rcv_setopt("t_lock_pvt", 0.0);
+    sdr_rcv_setopt("err_cn0", 0.0);
     sdr_rcv_setopt("unknown_option", 123.0);
     sdr_rcv_setopt("epoch", epoch0);
     sdr_rcv_setopt("t_acq", t_acq0);

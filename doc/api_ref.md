@@ -1449,7 +1449,8 @@ Top-level receiver lifecycle and state queries. A receiver wraps a front-end (US
 **`void sdr_rcv_setopt(const char *opt, double value)`**
 <br>
 - **Description**: Set a global library option. Recognized keys are:
-  `epoch`, `lag_epoch`, `el_mask`, `sp_corr`, `t_acq`, `t_acq_ext`, `t_coh`,
+  `epoch`, `lag_epoch`, `el_mask`, `t_lock_pvt`, `err_cn0`, `sp_corr`, `t_acq`,
+  `t_acq_ext`, `t_coh`,
   `t_dll`, `b_dll`, `b_pll`, `b_fll_w`, `b_fll_n`, `max_dop`,
   `thres_cn0_l`, `thres_cn0_ext`, `thres_cn0_u`, `thres_pli`, `lost_th`,
   `bump_jump`, `max_acq`, and `fast_acq`.

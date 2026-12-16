@@ -357,6 +357,7 @@ typedef struct {                // SDR PVT type
     int *tsat;                  // out-of-gate pseudorange satellites
     int ntoff;                  // number of out-of-gate pseudoranges
     int count_off;              // consecutive epochs with a common time offset
+    double *tlock;              // tracking time of L1 obs by sat and RF CH (s)
     int count[3];               // solution, OBS and NAV count
     struct sdr_rcv_tag *rcv;    // pointer to SDR receiver
     sdr_mutex_t mtx;            // lock flag

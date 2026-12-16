@@ -26,6 +26,7 @@
 *
 *           branch for Pocket SDR
 *           2026/06/01 0.1  add receiver clock rate in solution.
+*           2026/12/16 0.2  add C/N0 term in pseudorange error variance.
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -46,14 +47,16 @@
 #define ERR_CBIAS   0.3         /* code bias error Std (m) */
 #define REL_HUMI    0.7         /* relative humidity for Saastamoinen model */
 #define MIN_EL      (5.0*D2R)   /* min elevation for measurement error (rad) */
+#define REF_SNR     44.0        /* reference C/N0 of measurement error (dBHz) */
 
 /* pseudorange measurement error variance ------------------------------------*/
-static double varerr(const prcopt_t *opt, double el, int sys)
+static double varerr(const prcopt_t *opt, double el, double snr, int sys)
 {
     double fact,varr;
     fact=sys==SYS_GLO?EFACT_GLO:(sys==SYS_SBS?EFACT_SBS:EFACT_GPS);
     if (el<MIN_EL) el=MIN_EL;
     varr=SQR(opt->err[0])*(SQR(opt->err[1])+SQR(opt->err[2])/sin(el));
+    if (snr>0.0) varr+=SQR(opt->err[5])*pow(10.0,0.1*(REF_SNR-snr));
     if (opt->ionoopt==IONOOPT_IFLC) varr*=SQR(3.0); /* iono-free */
     return SQR(fact)*varr;
 }
@@ -327,7 +330,8 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
         vsat[i]=1; resp[i]=v[nv]; (*ns)++;
         
         /* variance of pseudorange error */
-        var[nv++]=varerr(opt,azel[1+i*2],sys)+vare[i]+vmeas+vion+vtrp;
+        var[nv++]=varerr(opt,azel[1+i*2],obs[i].SNR[0]*SNR_UNIT,sys)+vare[i]+
+                  vmeas+vion+vtrp;
         
         trace(4,"sat=%2d azel=%5.1f %4.1f res=%7.3f sig=%5.3f\n",obs[i].sat,
               azel[i*2]*R2D,azel[1+i*2]*R2D,resp[i],sqrt(var[nv-1]));

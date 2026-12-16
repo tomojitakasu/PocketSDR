@@ -28,6 +28,9 @@
 //                   fix half-cycle carrier phase bias of BDS GEO B3I
 //                   fix LLI not set at the first observation after re-lock
 //                   apply epoch adjustments to carrier phase (issue #109)
+//  2026-12-16  1.10 add system options t_lock_pvt and err_cn0 to exclude the
+//                   satellites just after lock from PVT and to weight the
+//                   pseudoranges by C/N0 (default: off)
 //
 #include "pocket_sdr.h"
 
@@ -51,6 +54,8 @@
 double sdr_epoch     = SDR_EPOCH;
 double sdr_lag_epoch = LAG_EPOCH;
 double sdr_el_mask   = EL_MASK;
+double sdr_t_lock_pvt = 0.0;    // min tracking time of signals for PVT (s)
+double sdr_err_cn0   = 0.0;     // pseudorange error at 44 dB-Hz for PVT (m)
 static const int systems[] = {
     SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS, SYS_CMP, SYS_IRN, SYS_SBS, 0
 };
@@ -735,6 +740,7 @@ sdr_pvt_t *sdr_pvt_new(sdr_rcv_t *rcv)
     pvt->ssat = (ssat_t *)sdr_malloc(sizeof(ssat_t) * MAXSAT);
     pvt->toff = (double *)sdr_malloc(sizeof(double) * MAX_NOBS);
     pvt->tsat = (int *)sdr_malloc(sizeof(int) * MAX_NOBS);
+    pvt->tlock = (double *)sdr_malloc(sizeof(double) * MAXSAT * SDR_MAX_BUFF);
     pvt->rtcm = (rtcm_t *)sdr_malloc(sizeof(rtcm_t));
     init_rtcm(pvt->rtcm);
     set_obs_idx(rcv);
@@ -768,6 +774,7 @@ void sdr_pvt_free(sdr_pvt_t *pvt)
     sdr_free(pvt->ssat);
     sdr_free(pvt->toff);
     sdr_free(pvt->tsat);
+    sdr_free(pvt->tlock);
     free_rtcm(pvt->rtcm);
     sdr_free(pvt->rtcm);
     sdr_free(pvt);
@@ -901,7 +908,10 @@ static void update_obs(sdr_pvt_t *pvt, sdr_ch_t *ch)
         obs->data[i].sat = sat;
         obs->n++;
     }
-    if (idx == 0) obs->data[i].rcv = ch->rf_ch + 1;
+    if (idx == 0) {
+        obs->data[i].rcv = ch->rf_ch + 1;
+        pvt->tlock[(sat-1)*SDR_MAX_BUFF+ch->rf_ch] = ch->lock * ch->T;
+    }
     if (ch->slip) ch->n_adj = pvt->n_adj;
     obs->data[i].code[idx] = code;
     obs->data[i].P[idx] = P;
@@ -1209,6 +1219,7 @@ static void update_sol(sdr_pvt_t *pvt)
     prcopt_t opt = prcopt_default;
     opt.navsys |= SYS_GLO | SYS_GAL | SYS_QZS | SYS_CMP | SYS_IRN;
     opt.err[1] = opt.err[2] = STD_ERR;
+    opt.err[5] = sdr_err_cn0;
     opt.ionoopt = IONOOPT_BRDC;
     opt.tropopt = TROPOPT_SAAS;
     opt.elmin = sdr_el_mask * D2R;
@@ -1222,11 +1233,12 @@ static void update_sol(sdr_pvt_t *pvt)
     const char *p = pvt->rcv ? strstr(pvt->rcv->opt, "-PVT_RFCH=") : NULL;
     int rfch = p ? atoi(p + 10) : 0; // option -PVT_RFCH=<ch> (0: all RF CHs)
 
-    // delete duplicated L1 obs data
+    // delete duplicated L1 obs data and the ones just after lock
     for (int i = 0; i < pvt->obs->n && nobs < MAXSAT; i++) {
-        int sat = pvt->obs->data[i].sat;
+        int sat = pvt->obs->data[i].sat, rcv = pvt->obs->data[i].rcv;
         if (pvt->obs->data[i].P[0] == 0.0 || mask[sat-1]) continue;
-        if (rfch > 0 && pvt->obs->data[i].rcv != rfch) continue;
+        if (rfch > 0 && rcv != rfch) continue;
+        if (pvt->tlock[(sat-1)*SDR_MAX_BUFF+rcv-1] < sdr_t_lock_pvt) continue;
         obs[nobs++] = pvt->obs->data[i];
         mask[sat-1] = 1;
     }

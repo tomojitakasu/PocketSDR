@@ -433,6 +433,8 @@ values are shown in the last column.
 | `epoch` | PVT epoch interval (s) | `1.0` | `1.0` |
 | `lag_epoch` | Maximum PVT epoch lag (s) | `0.5` | `0.5` |
 | `el_mask` | PVT elevation mask (deg) | `15` | `15` |
+| `t_lock_pvt` | Minimum tracking time of a signal used for PVT (s) (`0`: off) | `0` | none |
+| `err_cn0` | C/N0-dependent pseudorange error for PVT at 44 dB-Hz (m) (`0`: off) | `0` | none |
 | `sp_corr` | Early/late correlator spacing (chip) | `0.25` | `0.2` |
 | `t_acq` | Normal-acquisition integration time (s) | `0.02` | `0.02` |
 | `t_acq_ext` | Doppler-assisted acquisition integration time (s) | `0.10` | `0.10` |

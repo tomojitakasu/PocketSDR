@@ -1984,7 +1984,12 @@ configuration:
 - broadcast ionosphere correction is enabled;
 - Saastamoinen troposphere correction is enabled;
 - elevation mask comes from the receiver option `sdr_el_mask`;
-- RAIM-FDE is enabled.
+- RAIM-FDE is enabled;
+- `err_cn0` (m) adds `err_cn0^2 * 10^((44 - C/N0)/10)` to the pseudorange error
+  variance (default: off);
+- `t_lock_pvt` (s) excludes the signals tracked for less than this time, because
+  the DLL is still settling just after lock (default: off). The observation data
+  output is not affected.
 
 Before calling `pntpos()`, the receiver selects one L1-like pseudorange per
 satellite. The implementation deletes duplicated L1 observations by keeping the
