@@ -44,6 +44,10 @@
 //                   enable the Doppler-aided re-acquisition
 //  2026-10-25  1.28 carry over the decoded TOW and week across a
 //                   re-acquisition for fast re-fix (GLONASS FDMA excluded)
+//  2026-12-16  1.29 fix random polarity flips of pilot signal correlations
+//                   with a code offset near zero
+//                   add ch->slip to notify re-lock to observation data
+//                   use 1st-order wide-band DLL in code pull-in
 //
 #include <ctype.h>
 #include <math.h>
@@ -59,7 +63,9 @@
 #define T_FPULLIN  1.0      // frequency pull-in time (s)
 #define T_FPULLIN_W 0.5     // wide-band FLL time (s) (narrow-band FLL afterwards)
 #define T_NPULLIN  1.5      // navigation data pull-in time (s)
+#define T_DPULLIN  5.0      // code pull-in time (s)
 #define B_DLL      0.25     // band-width of DLL filter (Hz)
+#define B_DLL_W    2.0      // band-width of DLL filter in code pull-in (Hz)
 #define B_PLL      5.0      // band-width of PLL filter (Hz)
 #define B_FLL_W    5.0      // band-width of FLL filter (Hz) (wide)
 #define B_FLL_N    2.0      // band-width of FLL filter (Hz) (narrow)
@@ -474,7 +480,7 @@ sdr_ch_t *sdr_ch_new(const char *sig, int prn, double fs, double fi)
     ch->T = sdr_code_cyc(sig);
     ch->N = (int)(fs * ch->T);
     ch->fd = ch->coff = ch->phi = ch->adr = ch->cn0 = ch->pli = 0.0;
-    ch->lock = ch->lost = ch->lost_cnt = ch->pli_valid = 0;
+    ch->lock = ch->lost = ch->lost_cnt = ch->slip = ch->pli_valid = 0;
     ch->costas = strcmp(ch->sig, "L6D") && strcmp(ch->sig, "L6E");
     ch->pilot = sdr_sig_pilot(ch->sig);
     ch->obs_idx = -1;
@@ -585,6 +591,7 @@ static void start_track(sdr_ch_t *ch, double time, double fd, double coff,
     ch->cn0 = cn0;
     ch->pli = 1.0;
     ch->lost_cnt = 0;
+    ch->slip = 1;
     ch->pli_valid = 0;
     if (!carry) {
         ch->week = 0;
@@ -806,8 +813,12 @@ static void DLL(sdr_ch_t *ch)
             double err_code = (E - L) / (E + L) * 0.5f * ch->T / ch->len_code;
             double W = sdr_b_dll / 0.53;
             double dt = ch->T * N;
-            ch->trk->code_int += W * W * err_code * dt;
-            ch->coff -= (1.414 * W * err_code + ch->trk->code_int) * dt;
+            if (ch->lock * ch->T < T_DPULLIN) { // 1st-order wide-band DLL
+                ch->coff -= 4.0 * B_DLL_W * err_code * dt;
+            } else {
+                ch->trk->code_int += W * W * err_code * dt;
+                ch->coff -= (1.414 * W * err_code + ch->trk->code_int) * dt;
+            }
             ch->trk->err_code = err_code;
         }
         for (int i = 0; i < ch->trk->npos + ch->trk->nposx; i++) {
@@ -990,6 +1001,14 @@ static void update_tow(sdr_ch_t *ch, double sec)
     }
 }
 
+// get code polarity over the code-cycle boundary (0: unknown) ------------------
+static int sec_code_pol(const sdr_ch_t *ch)
+{
+    if (!ch->pilot || ch->trk->sec_sync <= 0) return 0;
+    int N = ch->len_sec_code, idx = (ch->lock - ch->trk->sec_sync + N) % N;
+    return ch->sec_code[idx] * ch->sec_code[(idx+1)%N];
+}
+
 // adjust code offset (0 <= ch->coff < ch->T) ----------------------------------
 static void adj_coff(sdr_ch_t *ch)
 {
@@ -1060,7 +1079,8 @@ static void track_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff, int ix)
             sdr_corr_std(buff, ix, ch->N, ch->fs, fc, ch->phi, ch->trk->code,
                 ch->trk->code_sum, NULL, NULL, ch->trk->code_scale,
                 ch->coff * ch->fs, ch->trk->pos,
-                ch->trk->npos + ch->trk->nposx, 0, ch->trk->C, C1);
+                ch->trk->npos + ch->trk->nposx, sec_code_pol(ch), ch->trk->C,
+                C1);
         }
         for (int i = 0; i < 2; i++) {
             C1[0][i] = (C1[0][i] + ch->trk->C1[i]) / ch->N;

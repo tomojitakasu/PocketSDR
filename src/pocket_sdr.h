@@ -301,6 +301,8 @@ typedef struct {                // SDR receiver channel type
     int lock, lost;             // lock and lost counts
     int lost_lock;              // lock count at last signal lost (for re-acq)
     int lost_cnt;               // lost decision counter (C/N0/PLI windows)
+    int slip;                   // re-locked since last observation data output
+    int n_adj;                  // epoch adjustment count at re-lock (20 ms)
     int pli_valid;              // PLI valid flag (0: before first C/N0 window)
     int costas;                 // Costas PLL flag
     int pilot;                  // dataless pilot with secondary code flag
@@ -341,6 +343,7 @@ typedef struct {                // SDR receiver channel thread type
 typedef struct {                // SDR PVT type
     gtime_t time;               // epoch time
     int64_t ix;                 // epoch cycle (cyc)
+    int n_adj;                  // accumulated epoch adjustment (20 ms)
     int sync;                   // receiver sync mode (SDR_SYNC_???)
     int nsat, nch;              // number of satellites and updated channels
     obs_t *obs;                 // observation data

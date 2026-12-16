@@ -868,7 +868,8 @@ early, late, noise, and optional BOC monitor replicas chunk by chunk in a
 single pass, which keeps the working samples in cache and avoids re-reading a
 full-length baseband buffer for each correlator. The correlator splits the
 code period at the code wrap point and detects a polarity flip between the two
-halves, which reduces
+halves (the known secondary-code polarity is used instead for synchronized pilot
+signals), which reduces
 the impact of data-bit transitions inside the integration interval. The
 correlator logic, including the cross-epoch combination of the two halves, is
 shown in the figure below (detailed in §4.10–§4.11).
@@ -1272,6 +1273,18 @@ i_{\mathrm{code}} &\leftarrow
     - (1.414W e_{\mathrm{code}} + i_{\mathrm{code}})\Delta t
 \end{aligned}
 $$
+
+During the first `T_DPULLIN` after the tracking start, a first-order loop with
+the wide bandwidth `B_DLL_W` is used instead, and the integrator is held at zero:
+
+$$
+\mathrm{coff} \leftarrow
+    \mathrm{coff} - 4B_{\mathrm{DLL,W}}\,e_{\mathrm{code}}\Delta t
+$$
+
+The discriminator output is smaller than the actual code error for band-limited
+signals, so the narrow second-order loop alone needs several tens of seconds to
+remove the initial code-offset error.
 
 The DLL update interval is longer than the carrier update interval because code
 tracking has lower precision and benefits from non-coherent averaging. The
@@ -1803,7 +1816,9 @@ $$
 
 The small offset and 20 ms rounding reflect the receiver's observation epoch
 alignment strategy. Once the epoch is initialized, subsequent PVT updates
-advance by `sdr_epoch`.
+advance by `sdr_epoch`. If the estimated receiver clock bias exceeds 10 ms,
+`pvt->ix` is adjusted by a multiple of 20 ms, and `pvt->n_adj` accumulates the
+adjustments in units of 20 ms.
 
 This design means that the receiver can begin tracking before it can produce
 observations or PVT. It first locks channels, then decodes time, then
@@ -1842,8 +1857,14 @@ observations with stale or ambiguous time.
 Carrier phase is generated primarily from accumulated Doppler:
 
 $$
-L = -\mathrm{adr}
+L = -\mathrm{adr} - 0.02\,f_{\mathrm{RF}}\,n_{\mathrm{adj}}
 $$
+
+The second term applies the epoch adjustments (§6.5) to the carrier phase as well
+as to the pseudorange, where `n_adj` is the count of the 20 ms adjustments since
+the signal was locked. Since 20 ms is an integer number of cycles
+for all of the supported carrier frequencies, it does not affect the fractional
+phase.
 
 Additional half-cycle and quarter-cycle corrections are then applied:
 
@@ -2306,7 +2327,9 @@ they also define the receiver algorithm's practical behavior.
 | `T_CN0` | `0.5 s` | C/N0 averaging interval |
 | `T_FPULLIN` | `1.0 s` | FLL pull-in duration before PLL |
 | `T_NPULLIN` | `1.5 s` | Navigation decoder pull-in delay |
+| `T_DPULLIN` | `5.0 s` | Wide-band DLL duration after tracking start |
 | `B_DLL` | `0.25 Hz` | DLL noise bandwidth |
+| `B_DLL_W` | `2.0 Hz` | Wide DLL bandwidth in code pull-in |
 | `B_PLL` | `5.0 Hz` | PLL noise bandwidth |
 | `B_FLL_W` | `5.0 Hz` | Wide FLL bandwidth |
 | `B_FLL_N` | `2.0 Hz` | Narrow FLL bandwidth |

@@ -24,6 +24,10 @@
 //  2026-11-09  1.7  exclude the channels out of lock from the epoch seeding
 //  2026-11-24  1.8  add receiver option -PVT_RFCH=<ch> to use the L1
 //                   observation data of a single RF CH for PVT
+//  2026-12-16  1.9  fix separated observation data entries of a satellite
+//                   fix half-cycle carrier phase bias of BDS GEO B3I
+//                   fix LLI not set at the first observation after re-lock
+//                   apply epoch adjustments to carrier phase (issue #109)
 //
 #include "pocket_sdr.h"
 
@@ -847,9 +851,10 @@ static double gen_prng(sdr_pvt_t *pvt, const sdr_ch_t *ch)
 }
 
 // generate carrier-phase ------------------------------------------------------
-static double gen_cphas(const sdr_ch_t *ch, double P)
+static double gen_cphas(const sdr_pvt_t *pvt, const sdr_ch_t *ch)
 {
-    double L = -ch->adr;
+    // apply epoch adjustments as to pseudorange (20 ms = integer cycles)
+    double L = -ch->adr - floor(0.02 * ch->fc + 0.5) * (pvt->n_adj - ch->n_adj);
     
     L += (ch->nav->rev ? 0.5 : 0.0) + (ch->trk->sec_pol == 1 ? 0.5 : 0.0);
     
@@ -866,8 +871,8 @@ static double gen_cphas(const sdr_ch_t *ch, double P)
         L += 0.25; // + 1/4 cyc
     } else if (!strcmp(ch->sig, "L2CM")) {
         L += (ch->sat[0] == 'J') ? 0.0 : -0.25; // 0 cyc (QZSS), -1/4 cyc (GPS)
-    } else if ((!strcmp(ch->sig, "B1I") || !strcmp(ch->sig, "B2I")) &&
-        (ch->prn <= 5 || ch->prn >= 59)) {
+    } else if ((!strcmp(ch->sig, "B1I") || !strcmp(ch->sig, "B2I") ||
+        !strcmp(ch->sig, "B3I")) && (ch->prn <= 5 || ch->prn >= 59)) {
         L += 0.5;
     }
     return L;
@@ -886,25 +891,27 @@ static void update_obs(sdr_pvt_t *pvt, sdr_ch_t *ch)
     if (P <= 0.0 || idx < 0 || !(sat = satid2no(ch->sat))) return;
     
     for (i = 0; i < obs->n; i++) {
-        if (sat == obs->data[i].sat &&
-            (idx != 0 || obs->data[i].rcv == ch->rf_ch + 1)) break;
+        if (sat == obs->data[i].sat && (idx != 0 || !obs->data[i].rcv ||
+            obs->data[i].rcv == ch->rf_ch + 1)) break;
     }
     if (i >= obs->n) {
         if (i >= obs->nmax) return;
         memset(obs->data + i, 0, sizeof(obsd_t));
         obs->data[i].time = time;
         obs->data[i].sat = sat;
-        obs->data[i].rcv = idx == 0 ? ch->rf_ch + 1 : 0;
         obs->n++;
     }
+    if (idx == 0) obs->data[i].rcv = ch->rf_ch + 1;
+    if (ch->slip) ch->n_adj = pvt->n_adj;
     obs->data[i].code[idx] = code;
     obs->data[i].P[idx] = P;
-    obs->data[i].L[idx] = gen_cphas(ch, P);
+    obs->data[i].L[idx] = gen_cphas(pvt, ch);
     obs->data[i].D[idx] = (float)ch->fd;
     obs->data[i].SNR[idx] = (uint16_t)(ch->cn0 / SNR_UNIT + 0.5);
-    if (ch->lock * ch->T <= 2.0 || fabs(ch->trk->err_phas) > 0.25) {
+    if (ch->slip || ch->lock * ch->T <= 2.0 || fabs(ch->trk->err_phas) > 0.25) {
         obs->data[i].LLI[idx] |= 1; // PLL unlock
     }
+    ch->slip = 0;
     if (ch->nav->fsync <= 0 && ch->trk->sec_sync <= 0) {
         obs->data[i].LLI[idx] |= 2; // half-cyc-amb unknown
     }
@@ -1436,9 +1443,11 @@ void sdr_pvt_udsol(sdr_pvt_t *pvt, int64_t ix)
         
         // adjust epoch cycle within 20 ms
         if (pvt->sol->stat) {
-            double dtr = ROUND(pvt->sol->dtr[0] / 0.02) * 0.02;
-            if (fabs(dtr) > 0.01) {
-                pvt->ix += (int)(dtr / SDR_CYC);
+            int n = ROUND(pvt->sol->dtr[0] / 0.02);
+            double dtr = n * 0.02;
+            if (n) {
+                pvt->ix += n * 20;
+                pvt->n_adj += n;
                 sdr_log(3, "$LOG,%.3f,PVT EPOCH ADJUSTED (DT=%.3fs)",
                     pvt->ix * SDR_CYC, dtr);
             }
