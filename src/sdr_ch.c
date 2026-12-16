@@ -49,6 +49,7 @@
 
 // constants and macros --------------------------------------------------------
 #define SP_CORR    0.25     // correlator spacing (chip)
+#define SP_CORR_CBOC (1.0 / 12.0) // full E/L spacing within the CBOC peak (chip)
 #define T_ACQ      0.02     // non-coherent integration time for acquisition (s)
 #define T_ACQ_EXT  0.10     // integration time for assisted acquisition (s)
 #define T_COH      0.02     // coherent integration time for pilot PLL (s)
@@ -348,7 +349,10 @@ static sdr_trk_t *trk_new(const char *sig, int prn, const int8_t *code,
 {
     sdr_trk_t *trk = (sdr_trk_t *)sdr_malloc(sizeof(sdr_trk_t));
     double sc = T / sdr_code_len(sig) * fs; // sample / chip
-    double sp = sdr_sp_corr * sc; // correlator spacing (sample)
+    trk->code_scale = sdr_code_scale(sig);
+    double spacing = trk->code_scale == SDR_CBOC_SCALE ?
+        MIN(sdr_sp_corr, SP_CORR_CBOC) : sdr_sp_corr;
+    double sp = spacing * sc; // correlator spacing (sample)
     int npos = 0;
     trk->pos[npos++] = 0.0;        // P
     trk->pos[npos++] = -0.5 * sp;  // E
@@ -413,7 +417,6 @@ static sdr_trk_t *trk_new(const char *sig, int prn, const int8_t *code,
             cs[s+1] = cs[s] + p[s];
         }
     }
-    trk->code_scale = sdr_code_scale(sig);
     return trk;
 }
 
@@ -722,6 +725,18 @@ static void PLL(sdr_ch_t *ch, double IP, double QP, double dt, int costas)
     }
 }
 
+// Convert normalized early-minus-late to seconds using the nominal peak slope.
+static double dll_scale(const sdr_ch_t *ch)
+{
+    double step = ch->T / ch->len_code;
+    if (ch->trk->code_scale != SDR_CBOC_SCALE) return 0.5 * step;
+
+    // CBOC uses 12 steps per chip. Ignore correlation between adjacent chips.
+    double a = ch->code[0], b = ch->code[1];
+    double r0 = 6.0 * (a * a + b * b), r1 = 10.0 * a * b - b * b;
+    return step * r0 / (r0 - r1) - ch->trk->pos[2] / ch->fs;
+}
+
 // DLL (2nd-order, zeta=0.707, Bn=W/0.53) --------------------------------------
 static void DLL(sdr_ch_t *ch)
 {
@@ -735,7 +750,7 @@ static void DLL(sdr_ch_t *ch)
         double E = sqrt(ch->trk->sumC[1]);
         double L = sqrt(ch->trk->sumC[2]);
         if (E + L > 0.0) {
-            double err_code = (E - L) / (E + L) * 0.5f * ch->T / ch->len_code;
+            double err_code = (E - L) / (E + L) * dll_scale(ch);
             double W = sdr_b_dll / 0.53;
             double dt = ch->T * N;
             ch->trk->code_int += W * W * err_code * dt;
