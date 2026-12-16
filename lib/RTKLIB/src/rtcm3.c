@@ -2003,6 +2003,44 @@ static void sigindex(int sys, const uint8_t *code, int n, const char *opt,
 #endif
     }
 }
+/* loss-of-lock indicator of MSM signal --------------------------------------*/
+static int lossoflock_msm(rtcm_t *rtcm, int sat, uint8_t code, int lock)
+{
+    uint16_t *lock_p=rtcm->lock_msm[sat-1]+code;
+    int lli=(!lock&&!*lock_p)||lock<*lock_p;
+    *lock_p=(uint16_t)lock;
+    return lli;
+}
+/* get obs data slot of MSM signal (idx: preferred slot) ---------------------*/
+static int msm_slot(int sys, obsd_t *data, uint8_t code, const char *opt,
+                    int idx)
+{
+    int i,j;
+    
+    for (i=0;i<NFREQ+NEXOBS;i++) {
+        if (data->code[i]==code) return i;
+    }
+    if (!data->code[idx]) return idx;
+    
+    /* slot used by another signal in a separated message */
+    for (i=NFREQ;i<NFREQ+NEXOBS;i++) {
+        if (!data->code[i]) break;
+    }
+    if (i>=NFREQ+NEXOBS) return -1;
+    
+    j=idx;
+    if (j>=NFREQ||getcodepri(sys,code,opt)<=getcodepri(sys,data->code[j],opt)) {
+        return i;
+    }
+    /* move lower priority signal to extended slot */
+    data->P   [i]=data->P   [j]; data->P   [j]=0.0;
+    data->L   [i]=data->L   [j]; data->L   [j]=0.0;
+    data->D   [i]=data->D   [j]; data->D   [j]=0.0;
+    data->SNR [i]=data->SNR [j]; data->SNR [j]=0;
+    data->LLI [i]=data->LLI [j]; data->LLI [j]=0;
+    data->code[i]=data->code[j]; data->code[j]=0;
+    return j;
+}
 /* save obs data in MSM message ----------------------------------------------*/
 static void save_msm_obs(rtcm_t *rtcm, int sys, msm_h_t *h, const double *r,
                          const double *pr, const double *cp, const double *rr,
@@ -2013,7 +2051,7 @@ static void save_msm_obs(rtcm_t *rtcm, int sys, msm_h_t *h, const double *r,
     double tt,freq;
     uint8_t code[32];
     char *msm_type="",*q=NULL;
-    int i,j,k,type,prn,sat,fcn,index=0,idx[32];
+    int i,j,k,n,type,prn,sat,fcn,index=0,idx[32];
     
     type=getbitu(rtcm->buff,24,12);
     
@@ -2091,26 +2129,28 @@ static void save_msm_obs(rtcm_t *rtcm, int sys, msm_h_t *h, const double *r,
         for (k=0;k<h->nsig;k++) {
             if (!h->cellmask[k+i*h->nsig]) continue;
             
-            if (sat&&index>=0&&idx[k]>=0) {
+            if (sat&&index>=0&&idx[k]>=0&&
+                (n=msm_slot(sys,rtcm->obs.data+index,code[k],rtcm->opt,
+                            idx[k]))>=0) {
                 freq=fcn<-7?0.0:code2freq(sys,code[k],fcn);
                 
                 /* pseudorange (m) */
                 if (r[i]!=0.0&&pr[j]>-1E12) {
-                    rtcm->obs.data[index].P[idx[k]]=r[i]+pr[j];
+                    rtcm->obs.data[index].P[n]=r[i]+pr[j];
                 }
                 /* carrier-phase (cycle) */
                 if (r[i]!=0.0&&cp[j]>-1E12) {
-                    rtcm->obs.data[index].L[idx[k]]=(r[i]+cp[j])*freq/CLIGHT;
+                    rtcm->obs.data[index].L[n]=(r[i]+cp[j])*freq/CLIGHT;
                 }
                 /* doppler (hz) */
                 if (rr&&rrf&&rrf[j]>-1E12) {
-                    rtcm->obs.data[index].D[idx[k]]=
+                    rtcm->obs.data[index].D[n]=
                         (float)(-(rr[i]+rrf[j])*freq/CLIGHT);
                 }
-                rtcm->obs.data[index].LLI[idx[k]]=
-                    lossoflock(rtcm,sat,idx[k],lock[j])+(half[j]?3:0);
-                rtcm->obs.data[index].SNR [idx[k]]=(uint16_t)(cnr[j]/SNR_UNIT+0.5);
-                rtcm->obs.data[index].code[idx[k]]=code[k];
+                rtcm->obs.data[index].LLI[n]=
+                    lossoflock_msm(rtcm,sat,code[k],lock[j])+(half[j]?3:0);
+                rtcm->obs.data[index].SNR [n]=(uint16_t)(cnr[j]/SNR_UNIT+0.5);
+                rtcm->obs.data[index].code[n]=code[k];
             }
             j++;
         }

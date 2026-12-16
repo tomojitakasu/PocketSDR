@@ -99,6 +99,9 @@ extern int init_rtcm(rtcm_t *rtcm)
         rtcm->lock[i][j]=rtcm->loss[i][j]=0;
         rtcm->lltime[i][j]=time0;
     }
+    for (i=0;i<MAXSAT;i++) for (j=0;j<=MAXCODE;j++) {
+        rtcm->lock_msm[i][j]=0;
+    }
     rtcm->nbyte=rtcm->nbit=rtcm->len=0;
     rtcm->word=0;
     for (i=0;i<100;i++) rtcm->nmsg2[i]=0;

@@ -978,6 +978,7 @@ typedef struct {        /* RTCM control struct type */
     int ephset;         /* input ephemeris set (0-1) */
     double cp[MAXSAT][NFREQ+NEXOBS]; /* carrier-phase measurement */
     uint16_t lock[MAXSAT][NFREQ+NEXOBS]; /* lock time */
+    uint16_t lock_msm[MAXSAT][MAXCODE+1]; /* lock time of MSM signals */
     uint16_t loss[MAXSAT][NFREQ+NEXOBS]; /* loss of lock count */
     gtime_t lltime[MAXSAT][NFREQ+NEXOBS]; /* last lock time */
     int nbyte;          /* number of bytes in message buffer */ 
