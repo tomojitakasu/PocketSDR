@@ -28,7 +28,7 @@ ifeq ($(OS),Windows_NT)
     INCLUDE += -I../cyusb
     OPTIONS += -DWIN32
     ifeq ($(USE_AVX512),1)
-        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mfma
     else ifeq ($(USE_AVX2),1)
         OPTIONS += -DAVX2 -mavx2 -mfma
     endif
@@ -62,7 +62,7 @@ else
     ifeq ($(shell uname -m),aarch64)
         OPTIONS += -DNEON -mcpu=native
     else ifeq ($(USE_AVX512),1)
-        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mfma
     else ifeq ($(USE_AVX2),1)
         OPTIONS += -DAVX2 -mavx2 -mfma
     endif

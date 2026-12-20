@@ -68,7 +68,7 @@ ifeq ($(OS),Windows_NT)
     SYS_LIBS += -lwinmm -lws2_32
     STATIC_OPT = -static
     ifeq ($(USE_AVX512),1)
-        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mfma
     else ifeq ($(USE_AVX2),1)
         OPTIONS += -DAVX2 -mavx2 -mfma
     endif
@@ -81,7 +81,7 @@ else ifeq ($(UNAME_S),Darwin)
         LDFLAGS += -L/opt/homebrew/lib
         OPTIONS += -DNEON
     else ifeq ($(USE_AVX512),1)
-        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mfma
     else ifeq ($(USE_AVX2),1)
         OPTIONS += -DAVX2 -mavx2 -mfma
     endif
@@ -91,7 +91,7 @@ else
     ifeq ($(UNAME_M),aarch64)
         OPTIONS += -DNEON -mcpu=native
     else ifeq ($(USE_AVX512),1)
-        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni
+        OPTIONS += -DAVX512 -mavx512f -mavx512bw -mavx512vl -mavx512vnni -mfma
     else ifeq ($(USE_AVX2),1)
         OPTIONS += -DAVX2 -mavx2 -mfma
     endif
