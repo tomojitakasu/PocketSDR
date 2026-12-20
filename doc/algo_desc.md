@@ -1045,9 +1045,8 @@ FFT correlator and the complex-code correlator; `sdr_corr_std()` consumes them
 chunk by chunk without materializing the full buffer.
 
 The phase passed into `sdr_mix_carr()` is expressed in cycles. The low-level
-implementation converts phase and frequency step to a fixed-point index into a
-precomputed complex mixing table. This avoids calling trigonometric functions
-inside the sample loop.
+implementation advances a fixed-point phase accumulator and uses precomputed
+tables or coefficients to avoid trigonometric functions in the sample loop.
 
 The tracking loop computes:
 
@@ -1348,9 +1347,17 @@ Symbol detection and loop tracking are decoupled:
    detector would fire randomly whenever one partial correlation is
    noise-dominated.
 
-Because the correlation FFT size is fixed, the symbol-detection cost is
-independent of the sampling rate; only carrier wipeoff, chip binning, and the
-standard correlator scale with `fs`.
+When the magnitude of the sum of the last eight prompt correlations is at
+least 60% of the sum of their magnitudes and the latter is nonzero, the
+receiver projects the chip sequence onto that carrier phase before the FFT.
+The spreading code is real, so this gives the same coherent score as
+projecting the complex correlation. A real FFT, 5401 spectral products and
+an inverse real FFT yield all scores. With an unreliable phase reference,
+the receiver uses the squared magnitude of the complex correlation.
+
+The FFT length stays fixed as `fs` changes. At 16 Msps, each TDM slot
+normally spans three or four samples. The binning loop sums these directly
+and clips the last slot at the end of the input buffer.
 
 Before frame synchronization, the code-phase reference established at
 acquisition is offset by the unknown symbol transmitted during acquisition, so
@@ -2166,16 +2173,35 @@ The implementation keeps the public algorithm independent of the SIMD path.
 Acquisition, tracking, and PVT behavior should not change when AVX2, AVX-512 or
 NEON is not available; only throughput changes.
 
-The AVX-512 path differs from the AVX2 one in two points. The carrier mixer does
-not use the 64K-entry data x carrier LUT; it computes `(I + jQ)(cos - j sin)` in
+The AVX2 mixer processes 16 samples at a time. For an 8-bit phase index
+`k = 16h + l`, two 16-byte tables supply coefficients `m[h]` and `t[h]`.
+The coefficients satisfy the following condition at all 256 phases, where
+`c = round(11.2 cos(2πk/256))`.
+
+```text
+256 c <= m[h] l + 32 t[h] < 256 (c + 1)
+```
+
+`vpshufb` selects the coefficients and `vpmaddubsw` evaluates the middle
+expression. An arithmetic right shift by eight recovers the exact carrier
+value. Adding four to `h` modulo 16 supplies the negative sine. A 512-byte
+carrier table handles the remaining samples.
+
+For four or six real-code taps, the AVX2 correlator reuses each block of
+mixed I/Q samples in registers and accumulates signed products with
+`vpmaddwd`. It preserves signed byte wrapping and separate sums on both
+sides of each code boundary. Complex codes, other tap counts and blocks
+straddling a boundary use the general correlator.
+
+The AVX-512 carrier mixer computes `(I + jQ)(cos - j sin)` in
 int16 lanes, 32 samples per iteration, with the 8-bit phase mapped to the
 carrier by a 256-entry LUT held in registers (`vpermi2w`). The correlator inner
 product uses the VNNI instruction `vpdpbusd` (u8 x s8 to int32) on 32 samples
 per instruction, and the tails are handled by masked loads so no scalar loop
 runs. Both are bit-identical to the scalar path.
 
-The two figures below show the AVX2 vectorization of the two hottest kernels,
-carrier mixing (`mix_carr()`) and the correlator inner product (`dot_IQ_code()`).
+The figures below illustrate the earlier AVX2 implementation with separate
+carrier mixing and correlation passes.
 
 <br>
 <img src="../image/carr_mix_simd.jpg" width=100%>

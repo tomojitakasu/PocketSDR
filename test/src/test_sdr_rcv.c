@@ -20,6 +20,7 @@ extern double sdr_thres_cn0_ext;
 extern double sdr_max_acq;
 extern int sdr_bump_jump;
 extern int sdr_fast_acq;
+extern int sdr_acq_decim;
 
 static const int EMPTY_TYPES[SDR_MAX_STR] = {0};
 static const char *EMPTY_PATHS[SDR_MAX_STR] = {"", "", "", "", "", "", "", ""};
@@ -329,7 +330,16 @@ static void test_sdr_rcv_setopt_api(void)
     double t_coh0 = sdr_t_coh, thres_cn0_ext0 = sdr_thres_cn0_ext;
     double max_acq0 = sdr_max_acq;
     int bump_jump0 = sdr_bump_jump, fast_acq0 = sdr_fast_acq;
+    int acq_decim0 = sdr_acq_decim;
     sdr_rcv_t *rcv;
+
+    TEST_ASSERT_EQ_INT(3, acq_decim0);
+    sdr_rcv_setopt("acq_decim", 0.0);
+    TEST_ASSERT_EQ_INT(0, sdr_acq_decim);
+    sdr_rcv_setopt("acq_decim", 2.0);
+    TEST_ASSERT_EQ_INT(2, sdr_acq_decim);
+    sdr_rcv_setopt("acq_decim", acq_decim0);
+    TEST_ASSERT_EQ_INT(3, sdr_acq_decim);
 
     sdr_rcv_setopt("fast_acq", 1.0);
     TEST_ASSERT_EQ_INT(1, sdr_fast_acq);
@@ -410,6 +420,51 @@ static void test_sdr_rcv_status_api(void)
     TEST_ASSERT_EQ_INT(0, sdr_rcv_rfch_stat(rcv, 1, rfstat));
     TEST_ASSERT_EQ_INT(0, sdr_rcv_pvt_sol(rcv, buff, sizeof(buff)));
     
+    sdr_rcv_free(rcv);
+    cleanup_files();
+}
+
+// check EPH and SVH in the receiver satellite status --------------------------
+static void check_sat_health(sdr_rcv_t *rcv, const char *sat, int eph, int svh)
+{
+    char buff[128];
+    int available, health;
+
+    TEST_ASSERT_TRUE(sdr_rcv_sat_stat(rcv, sat, buff, sizeof(buff)) > 0);
+    TEST_ASSERT_EQ_INT(2, sscanf(buff, "%*s %*f %*f %*d %*d %d %d", &available,
+        &health));
+    TEST_ASSERT_EQ_INT(eph, available);
+    TEST_ASSERT_EQ_INT(svh, health);
+}
+
+// test GPS health with concurrent LNAV and CNAV ephemerides -------------------
+static void test_sdr_rcv_gps_health(void)
+{
+    sdr_rcv_t *rcv = new_rcv_empty(SDR_FMT_INT8, 1000.0, "");
+    rcv->pvt = sdr_pvt_new(rcv);
+    int sat = satid2no("G10");
+    eph_t *lnav = rcv->pvt->nav->eph + sat - 1;
+    eph_t *cnav = lnav + MAXSAT * NAVT_CNAV;
+    gtime_t time = gpst2time(2400, 86400.0);
+
+    rcv->pvt->sol->time = time;
+    lnav->sat = cnav->sat = sat;
+    lnav->A = cnav->A = 26560000.0;
+    lnav->toe = cnav->toe = time;
+    cnav->type = NAVT_CNAV;
+    cnav->svh = 0x01;
+    check_sat_health(rcv, "G10", 1, 0x00);
+    lnav->svh = 0x20;
+    check_sat_health(rcv, "G10", 1, 0x20);
+    setseleph(SYS_GPS, NAVT_CNAV);
+    check_sat_health(rcv, "G10", 1, 0x01);
+    setseleph(SYS_GPS, NAVT_LNAV);
+    lnav->toe = timeadd(time, -10000.0);
+    check_sat_health(rcv, "G10", 1, 0x01);
+    cnav->toe = timeadd(time, 10000.0);
+    check_sat_health(rcv, "G10", 0, 0);
+
+    sdr_pvt_free(rcv->pvt);
     sdr_rcv_free(rcv);
     cleanup_files();
 }
@@ -573,6 +628,7 @@ int main(void)
     TEST_RUN(test_sdr_rcv_str_error_api);
     TEST_RUN(test_sdr_rcv_setopt_api);
     TEST_RUN(test_sdr_rcv_status_api);
+    TEST_RUN(test_sdr_rcv_gps_health);
     TEST_RUN(test_sdr_rcv_rfch_data_api);
     TEST_RUN(test_sdr_rcv_gain_filt_api);
     TEST_RUN(test_sdr_rcv_array_api);

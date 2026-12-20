@@ -54,6 +54,36 @@ void fftwf_execute_dft(const fftwf_plan p, fftwf_complex* in,
         out_c, 1.0f, 1);
 }
 
+// Plan a forward real transform.
+fftwf_plan fftwf_plan_dft_r2c_1d(int n, float*, fftwf_complex*, unsigned flags)
+{
+    return fftwf_plan_dft_1d(n, nullptr, nullptr, FFTW_FORWARD, flags);
+}
+
+// Plan an inverse real transform.
+fftwf_plan fftwf_plan_dft_c2r_1d(int n, fftwf_complex*, float*, unsigned flags)
+{
+    return fftwf_plan_dft_1d(n, nullptr, nullptr, FFTW_BACKWARD, flags);
+}
+
+// Transform real samples into the nonnegative half spectrum.
+void fftwf_execute_dft_r2c(const fftwf_plan p, float* in, fftwf_complex* out)
+{
+    if (!p || !in || !out) return;
+    pocketfft::r2c<float>({size_t(p->n)}, {sizeof(float)},
+        {sizeof(std::complex<float>)}, 0, true, in,
+        reinterpret_cast<std::complex<float>*>(out), 1.0f, 1);
+}
+
+// Recover unscaled real samples from the half spectrum.
+void fftwf_execute_dft_c2r(const fftwf_plan p, fftwf_complex* in, float* out)
+{
+    if (!p || !in || !out) return;
+    pocketfft::c2r<float>({size_t(p->n)}, {sizeof(std::complex<float>)},
+        {sizeof(float)}, 0, false, reinterpret_cast<std::complex<float>*>(in),
+        out, 1.0f, 1);
+}
+
 void fftwf_destroy_plan(fftwf_plan p)
 {
     delete p;

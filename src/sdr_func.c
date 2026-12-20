@@ -117,14 +117,17 @@ struct sdr_lpf_tag {              // LPF state struct
 };
 
 // global variables ------------------------------------------------------------
+#if defined(AVX2) && !defined(AVX512)
+static sdr_cpx16_t carr_tail[NTBL]; // carrier phases for scalar tails
+#else
 static sdr_cpx16_t mix_tbl[NTBL*256] = {{0,0}}; // carrier-mixed-data LUT
 static sdr_cpx16_t mix_tbl_b[NTBL*256] = {{0,0}}; // LUT biased by +128 (u8)
+#endif
 #if defined(AVX512)
 static int16_t carr_tbl[NTBL] = {0}; // carrier LUT (int8 cos | sin << 8)
 #endif
 static int8_t carr_6I[64] = {0}, carr_6Q[64] = {0}; // carrier of 64 phases
-static fftwf_plan fftw_plans[MAX_FFTW_PLAN][2] = {{0}}; // FFTW plan buffer
-static int fftw_size[MAX_FFTW_PLAN] = {0}; // FFTW plan sizes
+static sdr_mutex_t fftw_mtx = SDR_MUTEX_INIT;
 static int log_lvl = 3;            // log level
 static const char *log_types[] = { // log types ($AJ,$AJW: receiver extension)
     "$TIME,", "$POS,", "$ATT,", "$OBS,", "$NAV,", "$SAT,", "$CH,", "$EPH,",
@@ -165,9 +168,11 @@ void sdr_func_init(const char *file)
     strinitcom();
     
     // import FFTW wisdom 
+    sdr_mutex_lock(&fftw_mtx);
     if (*file && !fftwf_import_wisdom_from_filename(file)) {
         fprintf(stderr, "FFTW wisdom import error %s\n", file);
     }
+    sdr_mutex_unlock(&fftw_mtx);
     // generate carrier-mixed-data LUT
     for (int i = 0; i < NTBL; i++) {
         int8_t carr_I = (int8_t)ROUND(cos(-2.0 * PI * i / NTBL) / SDR_CSCALE);
@@ -179,6 +184,10 @@ void sdr_func_init(const char *file)
             carr_6I[i] = (int8_t)ROUND(cos(-2.0 * PI * i / 64) / SDR_CSCALE);
             carr_6Q[i] = (int8_t)ROUND(sin(-2.0 * PI * i / 64) / SDR_CSCALE);
         }
+#if defined(AVX2) && !defined(AVX512)
+        carr_tail[i].I = carr_I;
+        carr_tail[i].Q = carr_Q;
+#else
         for (int j = 0; j < 256; j++) {
             int8_t I = SDR_CPX8_I(j), Q = SDR_CPX8_Q(j);
             mix_tbl[(j << 8) + i].I = I * carr_I - Q * carr_Q;
@@ -186,6 +195,7 @@ void sdr_func_init(const char *file)
             mix_tbl_b[(j << 8) + i].I = mix_tbl[(j << 8) + i].I ^ (int8_t)0x80;
             mix_tbl_b[(j << 8) + i].Q = mix_tbl[(j << 8) + i].Q ^ (int8_t)0x80;
         }
+#endif
     }
     // enable escape sequence for Windows console
     enable_console_esc();
@@ -296,39 +306,73 @@ void sdr_cpx_mul(const sdr_cpx_t *a, const sdr_cpx_t *b, int N, float s,
     }
 #endif
     for ( ; i < N; i++) {
-        c[i][0] = (a[i][0] * b[i][0] - a[i][1] * b[i][1]) * s;
+        float re = (a[i][0] * b[i][0] - a[i][1] * b[i][1]) * s;
         c[i][1] = (a[i][0] * b[i][1] + a[i][1] * b[i][0]) * s;
+        c[i][0] = re;
     }
+}
+
+// Create an out-of-place transform pair with the planner locked.
+static int make_fft_plans(int N, int real, unsigned flags, fftwf_plan *plans)
+{
+    sdr_cpx_t *a = sdr_cpx_malloc(N), *b = sdr_cpx_malloc(N);
+    if (real) {
+        plans[0] = fftwf_plan_dft_r2c_1d(N, (float *)a, b, flags);
+        plans[1] = fftwf_plan_dft_c2r_1d(N, b, (float *)a, flags);
+    }
+    else {
+        plans[0] = fftwf_plan_dft_1d(N, a, b, FFTW_FORWARD, flags);
+        plans[1] = fftwf_plan_dft_1d(N, b, a, FFTW_BACKWARD, flags);
+    }
+    sdr_cpx_free(a);
+    sdr_cpx_free(b);
+    if (plans[0] && plans[1]) return 1;
+    if (plans[0]) fftwf_destroy_plan(plans[0]);
+    if (plans[1]) fftwf_destroy_plan(plans[1]);
+    return 0;
+}
+
+// Cache real and complex plans separately under the same planner lock.
+static fftwf_plan *get_fft_plans(int N, int real)
+{
+    static fftwf_plan plans[2][MAX_FFTW_PLAN][2];
+    static int size[2][MAX_FFTW_PLAN];
+    fftwf_plan *pair = NULL;
+    if (N <= 0) return NULL;
+    sdr_mutex_lock(&fftw_mtx);
+    for (int i = 0; i < MAX_FFTW_PLAN; i++) {
+        if (!size[real][i]) {
+            if (!make_fft_plans(N, real, FFTW_FLAG, plans[real][i])) break;
+            size[real][i] = N;
+        }
+        if (size[real][i] == N) {
+            pair = plans[real][i];
+            break;
+        }
+    }
+    sdr_mutex_unlock(&fftw_mtx);
+    if (!pair) fprintf(stderr, "FFT plan unavailable N=%d real=%d\n", N, real);
+    return pair;
 }
 
 // FFT and IFFT of complex -----------------------------------------------------
 int sdr_cpx_fft(sdr_cpx_t *cpx1, int N, int dir, sdr_cpx_t *cpx2)
 {
-    static sdr_mutex_t mtx = SDR_MUTEX_INIT;
-    int i;
-    
     if (dir != SDR_FFT_FORWARD && dir != SDR_FFT_BACKWARD) return 0;
+    fftwf_plan *plans = get_fft_plans(N, 0);
+    if (!plans) return 0;
+    fftwf_execute_dft(plans[dir], cpx1, cpx2);
+    return 1;
+}
 
-    sdr_mutex_lock(&mtx);
-    for (i = 0; i < MAX_FFTW_PLAN; i++) {
-        if (fftw_size[i] == 0) {
-            sdr_cpx_t *cpxa = sdr_cpx_malloc(N);
-            sdr_cpx_t *cpxb = sdr_cpx_malloc(N);
-            fftw_plans[i][0] = fftwf_plan_dft_1d(N, cpxa, cpxb, FFTW_FORWARD,  FFTW_FLAG);
-            fftw_plans[i][1] = fftwf_plan_dft_1d(N, cpxb, cpxa, FFTW_BACKWARD, FFTW_FLAG);
-            fftw_size[i] = N;
-            sdr_cpx_free(cpxa);
-            sdr_cpx_free(cpxb);
-        }
-        if (fftw_size[i] == N) break;
-    }
-    sdr_mutex_unlock(&mtx);
-    
-    if (i >= MAX_FFTW_PLAN) {
-        fprintf(stderr, "fftw plan buffer overflow N=%d\n", N);
-        return 0;
-    }
-    fftwf_execute_dft(fftw_plans[i][dir], cpx1, cpx2);
+// Correlate real samples with a real code using its conjugated spectrum.
+int sdr_corr_real(float *data, int N, const sdr_cpx_t *code_fft, sdr_cpx_t *work)
+{
+    fftwf_plan *plans = get_fft_plans(N, 1);
+    if (!plans) return 0;
+    fftwf_execute_dft_r2c(plans[0], data, work);
+    sdr_cpx_mul(work, code_fft, N / 2 + 1, 1.0f / N / N, work);
+    fftwf_execute_dft_c2r(plans[1], work, data);
     return 1;
 }
 
@@ -800,43 +844,190 @@ int sdr_tag_read(const char *file, char *prog, gtime_t *time, int *fmt,
     return 1;
 }
 
-// parallel code search with DFT of IF data shared by Doppler bins -------------
-//   (DFT of IF data mixed with fds[i] = DFT mixed with fds[0] shifted by k[i])
-static int search_code_dft(const sdr_cpx_t *code_fft, const sdr_buff_t *buff,
-    int ix, int N, double fs, double fi, const float *fds, int len_fds,
-    float *P)
+// Symmetric FIR halves: remez(10*D+1,[0,.25/D,.5/D,.5],[1,0],weight=[1,10],fs=1).
+static const float acq_fir2[] = {
+    -0.002832300f, -0.002105557f,  0.007930895f,  0.020493323f,  0.012481456f,
+    -0.026461577f, -0.059881006f, -0.020626817f,  0.116599076f,  0.282623640f,
+     0.357823235f
+};
+static const float acq_fir3[] = {
+    -0.001770584f, -0.001688014f,  0.000409704f,  0.005422739f,  0.011418051f,
+     0.013888674f,  0.007968152f, -0.007684392f, -0.027618881f, -0.039689006f,
+    -0.029735720f,  0.010715586f,  0.077842904f,  0.154288047f,  0.215046746f,
+     0.238195869f
+};
+static const float acq_fir4[] = {
+    -0.001447301f, -0.001258605f, -0.000683615f,  0.001120088f,  0.004096417f,
+     0.007523897f,  0.010030784f,  0.009939840f,  0.005907030f, -0.002322832f,
+    -0.013337398f, -0.023947218f, -0.029721734f, -0.026129125f, -0.009998857f,
+     0.019149572f,  0.058405057f,  0.101712849f,  0.141112530f,  0.168672916f,
+     0.178574620f
+};
+static const float acq_fir6[] = {
+    -0.001198495f, -0.000792256f, -0.000755988f, -0.000422503f,  0.000278401f,
+     0.001357653f,  0.002743822f,  0.004271156f,  0.005685292f,  0.006666428f,
+     0.006876203f,  0.006016869f,  0.003903992f,  0.000527233f, -0.003896078f,
+    -0.008906494f, -0.013813364f, -0.017755882f, -0.019795716f, -0.019044570f,
+    -0.014791414f, -0.006633165f,  0.005427558f,  0.020926252f,  0.038951735f,
+     0.058203911f,  0.077122205f,  0.094058786f,  0.107458971f,  0.116055910f,
+     0.119017384f
+};
+static const float acq_fir8[] = {
+    -0.001094407f, -0.000567131f, -0.000596164f, -0.000520157f, -0.000309483f,
+     0.000056693f,  0.000585130f,  0.001263969f,  0.002059913f,  0.002916873f,
+     0.003757151f,  0.004485527f,  0.004995908f,  0.005180447f,  0.004940966f,
+     0.004201754f,  0.002922072f,  0.001106744f, -0.001186039f, -0.003840075f,
+    -0.006680637f, -0.009479910f, -0.011969164f, -0.013855765f, -0.014842272f,
+    -0.014647673f, -0.013035655f, -0.009838402f, -0.004968949f,  0.001552430f,
+     0.009599572f,  0.018933771f,  0.029215421f,  0.040018495f,  0.050854284f,
+     0.061201542f,  0.070539562f,  0.078382145f,  0.084310606f,  0.088003030f,
+     0.089256871f
+};
+static const float *const acq_fir[] = {
+    NULL, NULL, acq_fir2, acq_fir3, acq_fir4, NULL, acq_fir6, NULL, acq_fir8
+};
+#define MAX_ACQ_DECIM ((int)(sizeof(acq_fir) / sizeof(*acq_fir)) - 1)
+#define ACQ_FIR_PAD 11 // up to 11 extra samples per 12-sample SIMD block
+
+// Select the largest supported factor that preserves the acquisition bandwidth.
+int sdr_acq_factor(double fs, int N, double min_fs)
 {
+    for (int d = MAX_ACQ_DECIM; d >= 2; d--) {
+        if (acq_fir[d] && fs >= min_fs * d && N % d == 0) return d;
+    }
+    return 1;
+}
+
+#if defined(NEON)
+// Reuse each pair of FIR coefficients across four complex outputs.
+static inline int acq_decimate_neon(const sdr_cpx_t *x, int M, int D,
+    const float *taps, sdr_cpx_t *y)
+{
+    int i = 0;
+    for ( ; i <= M - 4; i += 4) {
+        const float *p = (const float *)(x + i * D);
+        float32x4_t a = vdupq_n_f32(0.0f), b = a, c = a, d = a;
+        for (int j = 0; j <= 20 * D; j += 4) {
+            float32x4_t h = vld1q_f32(taps + j);
+            a = vfmaq_f32(a, vld1q_f32(p + j), h);
+            b = vfmaq_f32(b, vld1q_f32(p + j + 2*D), h);
+            c = vfmaq_f32(c, vld1q_f32(p + j + 4*D), h);
+            d = vfmaq_f32(d, vld1q_f32(p + j + 6*D), h);
+        }
+        vst1_f32(y[i  ], vadd_f32(vget_low_f32(a), vget_high_f32(a)));
+        vst1_f32(y[i+1], vadd_f32(vget_low_f32(b), vget_high_f32(b)));
+        vst1_f32(y[i+2], vadd_f32(vget_low_f32(c), vget_high_f32(c)));
+        vst1_f32(y[i+3], vadd_f32(vget_low_f32(d), vget_high_f32(d)));
+    }
+    return i;
+}
+#endif
+
+// Filter every D-th sample, centered on the original code-phase grid.
+static void acq_decimate(const sdr_cpx_t *x, int M, int D, sdr_cpx_t *y)
+{
+    const float *h = acq_fir[D];
+    int g = 5 * D;
+#if defined(AVX2) || defined(AVX512) || defined(NEON)
+    float taps[2 * (10 * MAX_ACQ_DECIM + 1 + ACQ_FIR_PAD)] = {0};
+    for (int j = 0; j <= 2 * g; j++) {
+        taps[2*j] = taps[2*j+1] = h[MIN(j, 2*g-j)];
+    }
+#endif
+#if defined(AVX2) || defined(AVX512)
+    for (int i = 0; i < M; i++) {
+        const float *p = (const float *)(x + i * D);
+        __m256 a = _mm256_setzero_ps(), b = a, c = a;
+        for (int j = 0; j <= 4 * g; j += 24) {
+            a = _mm256_fmadd_ps(_mm256_loadu_ps(p+j), _mm256_loadu_ps(taps+j), a);
+            b = _mm256_fmadd_ps(_mm256_loadu_ps(p+j+8), _mm256_loadu_ps(taps+j+8), b);
+            c = _mm256_fmadd_ps(_mm256_loadu_ps(p+j+16), _mm256_loadu_ps(taps+j+16), c);
+        }
+        a = _mm256_add_ps(a, _mm256_add_ps(b, c));
+        __m128 s = _mm_add_ps(_mm256_castps256_ps128(a), _mm256_extractf128_ps(a, 1));
+        s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+        _mm_storel_epi64((__m128i *)(y+i), _mm_castps_si128(s));
+    }
+#else
+    int i = 0;
+#if defined(NEON)
+    // Specialize the common 16 Msps case so the compiler can unroll the FIR.
+    i = D == 2 ? acq_decimate_neon(x, M, 2, taps, y) :
+                 acq_decimate_neon(x, M, D, taps, y);
+#endif
+    for ( ; i < M; i++) {
+        const sdr_cpx_t *p = x + i * D;
+        float a = p[g][0] * h[g], b = p[g][1] * h[g];
+        for (int j = 0; j < g; j++) {
+            a += (p[j][0] + p[2*g-j][0]) * h[j];
+            b += (p[j][1] + p[2*g-j][1]) * h[j];
+        }
+        y[i][0] = a;
+        y[i][1] = b;
+    }
+#endif
+}
+
+static void mix_carr_f32(const sdr_buff_t *buff, int ix, int N, double phi,
+    double step, sdr_cpx_t *cpx);
+
+// Mix the input window into zero-padded scratch space before decimating.
+static void mix_acq(const sdr_buff_t *buff, int ix, int N, double step, int D,
+    sdr_cpx_t *x, sdr_cpx_t *y)
+{
+    int g = 5 * D, n = MIN(N, buff->N - ix);
+    memset(x, 0, sizeof(*x) * g);
+    memset(x + g + N, 0, sizeof(*x) * (g + ACQ_FIR_PAD));
+    mix_carr_f32(buff, ix, n, 0.0, step, x + g);
+    if (n < N) mix_carr_f32(buff, 0, N - n, step * n, step, x + g + n);
+    acq_decimate(x, N / D, D, y);
+}
+
+// Share the input DFT across Doppler bins, optionally decimating after mixing.
+int sdr_search_code_dft(const sdr_cpx_t *code_fft, const sdr_buff_t *buff,
+    int ix, int N, double fs, double fi, const float *fds, int len_fds,
+    int D, float *P)
+{
+    if (D != 1 && (D < 2 || D > MAX_ACQ_DECIM || !acq_fir[D] || N % (2*D))) {
+        return 0;
+    }
+    int M = N / D;
     int *k = (int *)sdr_malloc(sizeof(int) * len_fds);
-    
     for (int i = 0; i < len_fds; i++) {
         double s = (fds[i] - fds[0]) * N / fs;
-        if (fabs(s - floor(s + 0.5)) > 1e-3) {
+        if (fabs(s - ROUND(s)) > 1e-3 || (D > 1 && (s < 0 || s >= M/2))) {
             sdr_free(k);
             return 0;
         }
-        k[i] = ((int)floor(s + 0.5) % N + N) % N;
+        k[i] = ((int)ROUND(s) % M + M) % M;
     }
-    sdr_cpx_t *X = sdr_cpx_malloc(N), *C = sdr_cpx_malloc(2 * N);
-    sdr_cpx16_t *IQ = (sdr_cpx16_t *)C;
-    
-    // mix carrier of fds[0] and DFT
-    sdr_mix_carr(buff, ix, N, fs, fi + fds[0], 0.0, IQ);
-    for (int i = 0; i < N; i++) {
-        C[N+i][0] = IQ[i].I * SDR_CSCALE;
-        C[N+i][1] = IQ[i].Q * SDR_CSCALE;
+    sdr_cpx_t *X = sdr_cpx_malloc(D > 1 ? N + 10 * D + ACQ_FIR_PAD : N);
+    sdr_cpx_t *C = sdr_cpx_malloc(2 * M);
+    if (D > 1) {
+        mix_acq(buff, ix, N, (fi + fds[0]) / fs, D, X, C + M);
+    } else {
+        sdr_cpx16_t *IQ = (sdr_cpx16_t *)C;
+        sdr_mix_carr(buff, ix, N, fs, fi + fds[0], 0.0, IQ);
+        for (int i = 0; i < N; i++) {
+            C[N+i][0] = IQ[i].I * SDR_CSCALE;
+            C[N+i][1] = IQ[i].Q * SDR_CSCALE;
+        }
     }
-    int stat = sdr_cpx_fft(C + N, N, SDR_FFT_FORWARD, X);
-    
+    int stat = sdr_cpx_fft(C + M, M, SDR_FFT_FORWARD, X);
+    float scale = 1.0f / N / M;
     for (int i = 0; stat && i < len_fds; i++) {
-        
-        // ifft(shift(X, k) * code_fft) / N^2
-        sdr_cpx_mul(X + k[i], code_fft, N - k[i], 1.0f / N / N, C);
-        sdr_cpx_mul(X, code_fft + N - k[i], k[i], 1.0f / N / N, C + N - k[i]);
-        (void)sdr_cpx_fft(C, N, SDR_FFT_BACKWARD, C + N);
-        
-        // add correlation power
-        for (int j = 0; j < N; j++) {
-            P[i*N+j] += SQR(C[N+j][0]) + SQR(C[N+j][1]); // abs(C[j]) ** 2
+        if (D > 1) { // positive and negative halves of the full-rate code DFT
+            sdr_cpx_mul(X + k[i], code_fft, M/2, scale, C);
+            sdr_cpx_mul(X + k[i] + M/2, code_fft + N - M/2, M/2 - k[i],
+                scale, C + M/2);
+        } else {
+            sdr_cpx_mul(X + k[i], code_fft, M - k[i], scale, C);
+        }
+        sdr_cpx_mul(X, code_fft + N - k[i], k[i], scale, C + M - k[i]);
+        stat = sdr_cpx_fft(C, M, SDR_FFT_BACKWARD, C + M);
+        if (!stat) break;
+        for (int j = 0; j < M; j++) {
+            P[i*M+j] += SQR(C[M+j][0]) + SQR(C[M+j][1]);
         }
         if (i % 22 == 21) { // release cpu
             sdr_sleep_msec(1);
@@ -871,7 +1062,7 @@ void sdr_search_code(const sdr_cpx_t *code_fft, double T,
     const sdr_buff_t *buff, int ix, int N, double fs, double fi,
     const float *fds, int len_fds, float *P)
 {
-    if (search_code_dft(code_fft, buff, ix, N, fs, fi, fds, len_fds, P)) {
+    if (sdr_search_code_dft(code_fft, buff, ix, N, fs, fi, fds, len_fds, 1, P)) {
         return;
     }
     sdr_cpx_t *C = sdr_cpx_malloc(N);
@@ -974,12 +1165,93 @@ float *sdr_dop_bins(double T, float dop, float max_dop, int *len_fds)
     return fds;
 }
 
+#if defined(NEON) && !defined(MIX_LUT_SCALAR)
+// Mix 16 packed IF samples, keeping signed I and Q in separate vectors.
+static inline int8x16x2_t mix16_neon(const uint8_t *data, uint32x4_t *phase,
+    uint32x4_t step, int8x16x4_t tI, const int8x16x4_t *tQ)
+{
+    uint16x8_t a = vuzp2q_u16(vreinterpretq_u16_u32(phase[0]),
+        vreinterpretq_u16_u32(phase[1]));
+    uint16x8_t b = vuzp2q_u16(vreinterpretq_u16_u32(phase[2]),
+        vreinterpretq_u16_u32(phase[3]));
+    uint8x16_t top = vuzp2q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b));
+    uint8x16_t idx = vshrq_n_u8(top, 2);
+    for (int k = 0; k < 4; k++) phase[k] = vaddq_u32(phase[k], step);
+    // A quarter-cycle shift saves four table registers for six-tap SDOT.
+    int8x16_t cI = vqtbl4q_s8(tI, idx);
+    int8x16_t cQ = tQ ? vqtbl4q_s8(*tQ, idx) :
+        vqtbl4q_s8(tI, vshrq_n_u8(vaddq_u8(top, vdupq_n_u8(64)), 2));
+    int8x16_t d = vreinterpretq_s8_u8(vld1q_u8(data));
+    int8x16_t dI = vshrq_n_s8(vshlq_n_s8(d, 4), 4), dQ = vshrq_n_s8(d, 4);
+    int8x16x2_t iq;
+    iq.val[0] = vmlsq_s8(vmulq_s8(dI, cI), dQ, cQ);
+    iq.val[1] = vmlaq_s8(vmulq_s8(dI, cQ), dQ, cI);
+    return iq;
+}
+
+// Initialize consecutive fixed-point carrier phases.
+static inline void init_phase_neon(uint32_t p, uint32_t s, uint32x4_t *phase)
+{
+    uint32_t p4[4] = {p, p + s, p + s * 2, p + s * 3};
+    phase[0] = vld1q_u32(p4);
+    for (int k = 1; k < 4; k++) {
+        phase[k] = vaddq_u32(phase[0], vdupq_n_u32(s * (4 * k)));
+    }
+}
+#endif
+
+#if defined(AVX2) && !defined(AVX512)
+// Arrange consecutive phases in the lane order of packus_epi32().
+static inline void init_phase_avx2(uint32_t p, uint32_t s, __m256i *a, __m256i *b)
+{
+    __m256i idx = _mm256_setr_epi32(0, 1, 2, 3, 8, 9, 10, 11);
+    *a = _mm256_add_epi32(_mm256_set1_epi32(p),
+        _mm256_mullo_epi32(_mm256_set1_epi32(s), idx));
+    *b = _mm256_add_epi32(*a, _mm256_set1_epi32(s * 4));
+}
+
+// Mix 16 packed samples with the original 256 quantized carrier phases.
+static inline void mix16_avx2(const uint8_t *data, __m256i *a, __m256i *b,
+    __m256i step, __m256i *re, __m256i *im)
+{
+    // For k = 16h+l, (m[h]*l+32*t[h]) >> 8 equals round(11.2*cos(2*pi*k/256)).
+    __m256i m = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+        -11,-37,-57,-70,-70,-59,-44,-19,11,37,57,70,70,59,44,19));
+    __m256i t = _mm256_broadcastsi128_si256(_mm_setr_epi8(
+        93,87,68,39,4,-31,-59,-79,-85,-79,-60,-31,4,39,67,87));
+    __m256i phase = _mm256_packus_epi32(_mm256_srli_epi32(*a, 24),
+        _mm256_srli_epi32(*b, 24));
+    *a = _mm256_add_epi32(*a, step);
+    *b = _mm256_add_epi32(*b, step);
+
+    // A quarter turn adds four to h, wrapping in the low nibble of pshufb.
+    __m256i h = _mm256_srli_epi16(phase, 4);
+    __m256i x = _mm256_or_si256(_mm256_and_si256(phase, _mm256_set1_epi16(15)),
+        _mm256_set1_epi16(32 << 8));
+    __m256i idx = _mm256_packus_epi16(h, _mm256_add_epi16(h, _mm256_set1_epi16(4)));
+    __m256i u = _mm256_shuffle_epi8(m, idx), v = _mm256_shuffle_epi8(t, idx);
+    __m256i ci = _mm256_srai_epi16(_mm256_maddubs_epi16(x,
+        _mm256_unpacklo_epi8(u, v)), 8);
+    __m256i cq = _mm256_srai_epi16(_mm256_maddubs_epi16(x,
+        _mm256_unpackhi_epi8(u, v)), 8);
+
+    __m256i d = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)data));
+    __m256i di = _mm256_srai_epi16(_mm256_slli_epi16(d, 12), 12);
+    __m256i dq = _mm256_srai_epi16(d, 4);
+    *re = _mm256_sub_epi16(_mm256_mullo_epi16(di, ci), _mm256_mullo_epi16(dq, cq));
+    *im = _mm256_add_epi16(_mm256_mullo_epi16(di, cq), _mm256_mullo_epi16(dq, ci));
+}
+#endif
+
 // mix carrier with fixed-point phase and phase step ----------------------------
 static void mix_carr_p(const sdr_buff_t *buff, int ix, int N, uint32_t p,
-    uint32_t s, const sdr_cpx16_t *tbl, sdr_cpx16_t *IQ)
+    uint32_t s, int biased, sdr_cpx16_t *IQ)
 {
     const uint8_t *data = buff->data + ix;
     int i = 0;
+#if !defined(AVX2) || defined(AVX512)
+    const sdr_cpx16_t *tbl = biased ? mix_tbl_b : mix_tbl;
+#endif
 #if defined(AVX512)
     __m512i c0 = _mm512_loadu_si512(carr_tbl), c1 = _mm512_loadu_si512(carr_tbl + 32);
     __m512i c2 = _mm512_loadu_si512(carr_tbl + 64), c3 = _mm512_loadu_si512(carr_tbl + 96);
@@ -987,7 +1259,7 @@ static void mix_carr_p(const sdr_buff_t *buff, int ix, int N, uint32_t p,
     __m512i c6 = _mm512_loadu_si512(carr_tbl + 192), c7 = _mm512_loadu_si512(carr_tbl + 224);
     __m512i b6 = _mm512_set1_epi16(0x40), b7 = _mm512_set1_epi16(0x80);
     __m512i lo8 = _mm512_set1_epi16(0xFF);
-    __m512i xbias = _mm512_set1_epi8(tbl == mix_tbl_b ? (char)0x80 : 0);
+    __m512i xbias = _mm512_set1_epi8(biased ? (char)0x80 : 0);
     // phases in the lane order of _mm512_packus_epi32() (lane 4L+m <- sample 8L+m)
     __m512i zpa = _mm512_add_epi32(_mm512_set1_epi32(p), _mm512_mullo_epi32(
         _mm512_set1_epi32(s), _mm512_setr_epi32(0, 1, 2, 3, 8, 9, 10, 11, 16,
@@ -1023,52 +1295,26 @@ static void mix_carr_p(const sdr_buff_t *buff, int ix, int N, uint32_t p,
         _mm512_mask_storeu_epi16(IQ + i, m, _mm512_xor_si512(out, xbias));
     }
 #elif defined(AVX2)
-    __m256i yp = _mm256_set_epi32(p+s*7, p+s*6, p+s*5, p+s*4, p+s*3, p+s*2, p+s, p);
-    __m256i ys = _mm256_set1_epi32(s*8);
-    
+    __m256i a, b, step = _mm256_set1_epi32(s * 16);
+    __m256i bias = _mm256_set1_epi8(biased ? (char)0x80 : 0);
+    init_phase_avx2(p, s, &a, &b);
     for ( ; i < N - 15; i += 16) {
-        int idx[16];
-        __m128i xdas = _mm_loadu_si128((__m128i *)(data + i));
-        __m256i ydat = _mm256_cvtepu8_epi32(xdas);
-        __m256i yidx = _mm256_add_epi32(_mm256_slli_epi32(ydat, 8),
-            _mm256_srli_epi32(yp, 24));
-        yp = _mm256_add_epi32(yp, ys);
-        _mm256_storeu_si256((__m256i *)idx, yidx);
-        xdas = _mm_srli_si128(xdas, 8);
-        ydat = _mm256_cvtepu8_epi32(xdas);
-        yidx = _mm256_add_epi32(_mm256_slli_epi32(ydat, 8),
-            _mm256_srli_epi32(yp, 24));
-        yp = _mm256_add_epi32(yp, ys);
-        _mm256_storeu_si256((__m256i *)(idx + 8), yidx);
-        for (int j = 0; j < 16; j++) {
-            IQ[i+j] = tbl[idx[j]];
-        }
+        __m256i re, im;
+        mix16_avx2(data + i, &a, &b, step, &re, &im);
+        __m256i iq = _mm256_or_si256(_mm256_and_si256(re, _mm256_set1_epi16(255)),
+            _mm256_slli_epi16(im, 8));
+        _mm256_storeu_si256((__m256i *)(IQ + i), _mm256_xor_si256(iq, bias));
     }
 #elif defined(NEON) && !defined(MIX_LUT_SCALAR)
     // carrier of 64 phases by table lookup (vqtbl4q) and int8 products
     int8x16x4_t tI = vld1q_s8_x4(carr_6I), tQ = vld1q_s8_x4(carr_6Q);
-    int8x16_t bias = vdupq_n_s8(tbl == mix_tbl_b ? (int8_t)0x80 : 0);
-    uint32_t p4[4] = {p, p + s, p + s * 2, p + s * 3};
-    uint32x4_t yp0 = vld1q_u32(p4);
-    uint32x4_t yp1 = vaddq_u32(yp0, vdupq_n_u32(s * 4));
-    uint32x4_t yp2 = vaddq_u32(yp0, vdupq_n_u32(s * 8));
-    uint32x4_t yp3 = vaddq_u32(yp0, vdupq_n_u32(s * 12));
-    uint32x4_t ys16 = vdupq_n_u32(s * 16);
-    
+    int8x16_t bias = vdupq_n_s8(biased ? (int8_t)0x80 : 0);
+    uint32x4_t phase[4], step = vdupq_n_u32(s * 16);
+    init_phase_neon(p, s, phase);
     for ( ; i < N - 15; i += 16) {
-        uint8x16_t idx = vcombine_u8(
-            vmovn_u16(vshrq_n_u16(vcombine_u16(vshrn_n_u32(yp0, 16), vshrn_n_u32(yp1, 16)), 10)),
-            vmovn_u16(vshrq_n_u16(vcombine_u16(vshrn_n_u32(yp2, 16), vshrn_n_u32(yp3, 16)), 10)));
-        yp0 = vaddq_u32(yp0, ys16);
-        yp1 = vaddq_u32(yp1, ys16);
-        yp2 = vaddq_u32(yp2, ys16);
-        yp3 = vaddq_u32(yp3, ys16);
-        int8x16_t cI = vqtbl4q_s8(tI, idx), cQ = vqtbl4q_s8(tQ, idx);
-        int8x16_t d = vld1q_s8((const int8_t *)data + i);
-        int8x16_t dI = vshrq_n_s8(vshlq_n_s8(d, 4), 4), dQ = vshrq_n_s8(d, 4);
-        int8x16x2_t o;
-        o.val[0] = veorq_s8(vmlsq_s8(vmulq_s8(dI, cI), dQ, cQ), bias);
-        o.val[1] = veorq_s8(vmlaq_s8(vmulq_s8(dI, cQ), dQ, cI), bias);
+        int8x16x2_t o = mix16_neon(data + i, phase, step, tI, &tQ);
+        o.val[0] = veorq_s8(o.val[0], bias);
+        o.val[1] = veorq_s8(o.val[1], bias);
         vst2q_s8((int8_t *)(IQ + i), o);
     }
 #elif defined(NEON)
@@ -1098,8 +1344,15 @@ static void mix_carr_p(const sdr_buff_t *buff, int ix, int N, uint32_t p,
     }
 #endif
     for (p += s * i; i < N; i++, p += s) {
+#if defined(AVX2) && !defined(AVX512)
+        sdr_cpx16_t c = carr_tail[p >> 24];
+        int I = SDR_CPX8_I(data[i]), Q = SDR_CPX8_Q(data[i]);
+        IQ[i].I = (int8_t)(I * c.I - Q * c.Q + biased * 128);
+        IQ[i].Q = (int8_t)(I * c.Q + Q * c.I + biased * 128);
+#else
         int idx = ((int)data[i] << 8) + (p >> 24);
         IQ[i] = tbl[idx];
+#endif
     }
 }
 
@@ -1111,7 +1364,7 @@ static void mix_carr(const sdr_buff_t *buff, int ix, int N, double phi,
     uint32_t p = (uint32_t)((phi - floor(phi)) * scale);
     uint32_t s = (uint32_t)(int)(step * scale);
 
-    mix_carr_p(buff, ix, N, p, s, mix_tbl, IQ);
+    mix_carr_p(buff, ix, N, p, s, 0, IQ);
 }
 
 //------------------------------------------------------------------------------
@@ -1191,7 +1444,7 @@ static void mix_carr_f32(const sdr_buff_t *buff, int ix, int N, double phi,
     
     for (int i = 0; i < N; i += MIX_F32_CHUNK) {
         int n = MIN(MIX_F32_CHUNK, N - i);
-        mix_carr_p(buff, ix + i, n, p + s * (uint32_t)i, s, mix_tbl, IQ);
+        mix_carr_p(buff, ix + i, n, p + s * (uint32_t)i, s, 0, IQ);
         cvt_cpx16(IQ, n, cpx + i);
     }
 }
@@ -1230,7 +1483,29 @@ void sdr_bin_csk(const sdr_cpx16_t *IQ, int N, int len_code, int slot,
 {
     int L = len_code / 2;
     double spc = (double)N / len_code, spc2 = spc * 2.0;
+    int fast = spc >= 3.0 && spc < 4.0 && coff >= 0.0 && coff < 1.0 &&
+        (slot == 0 || slot == 1);
     coff += slot * spc;
+    if (fast) {
+        // The final L6E slot can be clipped to two samples.
+        for (int k = 0; k < L; k++) {
+            double t = coff + k * spc2;
+            int j = (int)ceil(t), end = (int)ceil(t + spc);
+            if (end > N) end = N;
+            int I = IQ[j].I + IQ[j+1].I, Q = IQ[j].Q + IQ[j+1].Q;
+            if (end > j + 2) {
+                I += IQ[j+2].I;
+                Q += IQ[j+2].Q;
+            }
+            if (end > j + 3) {
+                I += IQ[j+3].I;
+                Q += IQ[j+3].Q;
+            }
+            bins[k][0] = (float)I;
+            bins[k][1] = (float)Q;
+        }
+        return;
+    }
     
     for (int k = 0; k < L; k++) {
         double t = coff + k * spc2, t1 = t + spc;
@@ -1458,6 +1733,63 @@ static void dot_IQ_code2_acc(const sdr_cpx16_t *IQ, const int8_t *codeI,
     }
 }
 
+#if defined(AVX2) && !defined(AVX512)
+// Fuse carrier mixing with four or six real-code correlations between wraps.
+static inline void corr_fused(const uint8_t *data, int len, uint32_t p,
+    uint32_t s, const int8_t **code, int n, int32_t *sumI, int32_t *sumQ)
+{
+    __m256i a, b, step = _mm256_set1_epi32(s * 16), I[6], Q[6];
+    init_phase_avx2(p, s, &a, &b);
+    for (int k = 0; k < n; k++) I[k] = Q[k] = _mm256_setzero_si256();
+    for (int i = 0; i < len; i += 16) {
+        __m256i re, im;
+        mix16_avx2(data + i, &a, &b, step, &re, &im);
+        // Match the signed byte mixer output, including +128 wrapping to -128.
+        re = _mm256_srai_epi16(_mm256_slli_epi16(re, 8), 8);
+        im = _mm256_srai_epi16(_mm256_slli_epi16(im, 8), 8);
+        for (int k = 0; k < n; k++) {
+            __m256i c = _mm256_cvtepi8_epi16(
+                _mm_loadu_si128((const __m128i *)(code[k] + i)));
+            I[k] = _mm256_add_epi32(I[k], _mm256_madd_epi16(re, c));
+            Q[k] = _mm256_add_epi32(Q[k], _mm256_madd_epi16(im, c));
+        }
+    }
+    for (int k = 0; k < n; k++) {
+        int32_t u[8], v[8];
+        _mm256_storeu_si256((__m256i *)u, I[k]);
+        _mm256_storeu_si256((__m256i *)v, Q[k]);
+        sumI[k] = sumQ[k] = 0;
+        for (int j = 0; j < 8; j++) {
+            sumI[k] += u[j];
+            sumQ[k] += v[j];
+        }
+    }
+}
+#elif defined(NEON) && defined(__ARM_FEATURE_DOTPROD) && !defined(MIX_LUT_SCALAR)
+// Fuse carrier mixing with four or six real-code correlations between wraps.
+static inline void corr_fused(const uint8_t *data, int len, uint32_t p,
+    uint32_t s, const int8_t **code, int n, int32_t *sumI, int32_t *sumQ)
+{
+    int8x16x4_t tI = vld1q_s8_x4(carr_6I), tQ = vld1q_s8_x4(carr_6Q);
+    uint32x4_t phase[4], step = vdupq_n_u32(s * 16);
+    int32x4_t I[6], Q[6];
+    init_phase_neon(p, s, phase);
+    for (int k = 0; k < n; k++) I[k] = Q[k] = vdupq_n_s32(0);
+    for (int i = 0; i < len; i += 16) {
+        int8x16x2_t iq = mix16_neon(data + i, phase, step, tI, n == 4 ? &tQ : NULL);
+        for (int k = 0; k < n; k++) {
+            int8x16_t c = vld1q_s8(code[k] + i);
+            I[k] = vdotq_s32(I[k], iq.val[0], c);
+            Q[k] = vdotq_s32(Q[k], iq.val[1], c);
+        }
+    }
+    for (int k = 0; k < n; k++) {
+        sumI[k] = vaddvq_s32(I[k]);
+        sumQ[k] = vaddvq_s32(Q[k]);
+    }
+}
+#endif
+
 //------------------------------------------------------------------------------
 //  Standard correlator. Mix IF carrier to IF data and make multiple
 //  correlations with resampled spreading codes in a single fused pass. The
@@ -1539,19 +1871,44 @@ void sdr_corr_std2(const sdr_buff_t *buff, int ix, int N, double fs,
             csums2Q[i] = (code2_sum_Q ? code2_sum_Q : code_sum_Q) + k * (N + 1);
         }
     }
-    for (int c0 = 0; c0 < N; c0 += MIX_CORR_CHUNK) {
-        int len = MIN(MIX_CORR_CHUNK, N - c0);
+    for (int c0 = 0, len; c0 < N; c0 += len) {
+        len = MIN(MIX_CORR_CHUNK, N - c0);
         int ix2 = (ix + c0) % buff->N;
         uint32_t p = p0 + sp * (uint32_t)c0;
 
+#if (defined(AVX2) && !defined(AVX512)) || \
+    (defined(NEON) && defined(__ARM_FEATURE_DOTPROD) && !defined(MIX_LUT_SCALAR))
+        if (!code_Q && (n == 4 || n == 6) && N - c0 <= buff->N - ix2) {
+            const int8_t *codes[6];
+            int32_t I[6], Q[6];
+            int m = N - c0;
+            for (int i = 0; i < n; i++) {
+                int j = js[i] - c0;
+                codes[i] = j > 0 ? slice[i] + (N - j) : slice2[i] - j;
+                if (j > 0 && j < m) m = j;
+            }
+            // Keep the original 16-sample phase grid across code boundaries.
+            if (m >= 16) {
+                len = m & ~15;
+                const uint8_t *data = buff->data + ix2;
+                if (n == 4) corr_fused(data, len, p, sp, codes, 4, I, Q);
+                else corr_fused(data, len, p, sp, codes, 6, I, Q);
+                for (int i = 0; i < n; i++) {
+                    (js[i] > c0 ? s1I : s2I)[i] += I[i];
+                    (js[i] > c0 ? s1Q : s2Q)[i] += Q[i];
+                }
+                continue;
+            }
+            len = MIN(len, 16);
+        }
+#endif
         // mix carrier of the chunk (+128-biased for dot_IQ_code_acc())
         if (ix2 + len <= buff->N) {
-            mix_carr_p(buff, ix2, len, p, sp, mix_tbl_b, IQ);
+            mix_carr_p(buff, ix2, len, p, sp, 1, IQ);
         } else { // across IF buffer boundary
             int m = buff->N - ix2;
-            mix_carr_p(buff, ix2, m, p, sp, mix_tbl_b, IQ);
-            mix_carr_p(buff, 0, len - m, p + sp * (uint32_t)m, sp, mix_tbl_b,
-                IQ + m);
+            mix_carr_p(buff, ix2, m, p, sp, 1, IQ);
+            mix_carr_p(buff, 0, len - m, p + sp * (uint32_t)m, sp, 1, IQ + m);
         }
         // accumulate correlations before and after the code wrap-around
         for (int i = 0; i < n; i++) {
@@ -2005,28 +2362,39 @@ uint8_t sdr_xor_bits(uint32_t X)
         xor_8b[(uint8_t)(X >> 16)] ^ xor_8b[(uint8_t)(X >> 24)];
 }
 
-// generate FFTW wisdom --------------------------------------------------------
+// Accumulate wisdom for both directions of one transform.
+int sdr_plan_wisdom(int N, int real)
+{
+    fftwf_plan plans[2];
+    if (N <= 0) return 0;
+#if defined(NEON)
+    unsigned flags = FFTW_MEASURE;
+#else
+    unsigned flags = FFTW_PATIENT;
+#endif
+    sdr_mutex_lock(&fftw_mtx);
+    int stat = make_fft_plans(N, real, flags, plans);
+    if (stat) {
+        fftwf_destroy_plan(plans[0]);
+        fftwf_destroy_plan(plans[1]);
+    }
+    sdr_mutex_unlock(&fftw_mtx);
+    return stat;
+}
+
+// Save all accumulated plans together.
+int sdr_save_wisdom(const char *file)
+{
+    sdr_mutex_lock(&fftw_mtx);
+    int stat = fftwf_export_wisdom_to_filename(file);
+    sdr_mutex_unlock(&fftw_mtx);
+    return stat;
+}
+
+// Generate complex FFTW wisdom for one size.
 int sdr_gen_fftw_wisdom(const char *file, int N)
 {
-    fftwf_plan plan[2] = {0};
-    
-    sdr_cpx_t *cpx1 = sdr_cpx_malloc(N);
-    sdr_cpx_t *cpx2 = sdr_cpx_malloc(N);
-#if defined(NEON)
-    plan[0] = fftwf_plan_dft_1d(N, cpx1, cpx2, FFTW_FORWARD,  FFTW_MEASURE);
-    plan[1] = fftwf_plan_dft_1d(N, cpx2, cpx1, FFTW_BACKWARD, FFTW_MEASURE);
-#else
-    plan[0] = fftwf_plan_dft_1d(N, cpx1, cpx2, FFTW_FORWARD,  FFTW_PATIENT);
-    plan[1] = fftwf_plan_dft_1d(N, cpx2, cpx1, FFTW_BACKWARD, FFTW_PATIENT);
-#endif
-    int stat = fftwf_export_wisdom_to_filename(file);
-    
-    fftwf_destroy_plan(plan[0]);
-    fftwf_destroy_plan(plan[1]);
-    sdr_cpx_free(cpx1);
-    sdr_cpx_free(cpx2);
-    
-    return stat;
+    return sdr_plan_wisdom(N, 0) && sdr_save_wisdom(file);
 }
 
 

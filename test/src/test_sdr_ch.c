@@ -6,6 +6,7 @@
 #define SQR(x) ((x) * (x))
 
 extern double sdr_t_acq;
+extern int sdr_acq_decim;
 extern double sdr_t_acq_ext;
 extern double sdr_t_coh;
 extern double sdr_thres_cn0_l, sdr_thres_cn0_ext;
@@ -227,6 +228,75 @@ static void test_sdr_ch_update_assisted_search_api(void)
     sdr_ch_free(ch);
 }
 
+// Check the search grid, ring wrap, Doppler and the full-rate tracking handoff.
+static void test_acq_decimation(void)
+{
+    static const struct {
+        const char *sig;
+        int prn, mode, factor;
+    } cases[] = {
+        {"L1CA", 1, 0, 1}, {"L1CA", 1, 1, 4}, {"L1S", 184, 1, 4},
+        {"E1B", 1, 1, 1}, {"E1C", 1, 2, 3}, {"B1I", 1, 2, 1},
+        {"L1CA", 1, 3, 4}, {"L1S", 184, 3, 4}, {"L2CM", 1, 3, 4},
+        {"G1CA", -4, 3, 4}, {"G2CA", 3, 3, 4}, {"G1OCD", 1, 3, 4},
+        {"I5S", 1, 3, 4}, {"ISS", 1, 3, 4}, {"L1CB", 198, 3, 3},
+        {"L1CD", 1, 3, 3}, {"L1CP", 1, 3, 3}, {"G1OCP", 1, 3, 3},
+        {"G2OCP", 1, 3, 3}, {"E1B", 1, 3, 3}, {"E1C", 1, 3, 3},
+        {"B1I", 1, 3, 3}, {"B2I", 1, 3, 3}, {"B1CD", 1, 3, 3},
+        {"B1CP", 1, 3, 3}, {"I1SD", 1, 3, 3}, {"I1SP", 1, 3, 3},
+        {"L5I", 1, 3, 1}, {"E6B", 1, 3, 1}, {"L1CA", 1, 3, 1}
+    };
+    int old_mode = sdr_acq_decim;
+    double old_t = sdr_t_acq, old_ext = sdr_t_acq_ext;
+    TEST_ASSERT_EQ_INT(3, old_mode);
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); i++) {
+        const char *sig = cases[i].sig;
+        int prn = cases[i].prn, d = cases[i].factor;
+        int e1 = !strncmp(sig, "E1", 2), offset = !strcmp(sig, "L1S") ? 0 : 1205;
+        int normal = !strcmp(sig, "L1CA"), fallback = normal && cases[i].mode && d == 1;
+        double fs = 24e6, fd = e1 ? -125.0 : 500.0;
+        double fi = fs/4 - fd - sdr_shift_freq(sig, prn, 0.0);
+        sdr_acq_decim = cases[i].mode;
+        sdr_ch_t *ch = sdr_ch_new(sig, prn, fs, fi);
+        TEST_ASSERT_TRUE(ch != NULL);
+        int N = ch->N, ix = N + 17;
+        sdr_buff_t *buff = new_zero_buff(2*N);
+        for (int j = 0; j < 2*N; j++) {
+            int k = (j + N - offset) % N;
+            int c = ch->code[(int)((double)k * ch->len_code / N)];
+            int a = e1 ? c / 7 : c * 4;
+            if (j % 4 >= 2) a = -a;
+            buff->data[(ix+j) % (2*N)] = pack_cpx8(j%2 ? 0 : a, j%2 ? a : 0);
+        }
+        sdr_t_acq = sdr_t_acq_ext = 2 * ch->T;
+        ch->state = SDR_STATE_SRCH;
+        ch->acq->fd_ext_valid = !normal;
+        ch->acq->fd_ext = (float)fd;
+        if (fallback) ch->acq->fds[0] += 1.25f; // non-integral DFT shift
+        sdr_ch_update(ch, 0.0, buff, ix);
+        TEST_ASSERT_EQ_INT(1, ch->acq->n_sum);
+        int idx[2], bins = ch->acq->fd_ext_valid ? 3 : ch->acq->len_fds;
+        sdr_corr_max(ch->acq->P_sum, 2*N/d, N/d, bins, ch->T, idx);
+        TEST_ASSERT_TRUE(abs(idx[1]*d - offset) <= d/2);
+        sdr_acq_decim = 0;
+        sdr_ch_update(ch, ch->T, buff, (ix+N) % (2*N));
+        TEST_ASSERT_EQ_INT(SDR_STATE_LOCK, ch->state);
+        TEST_ASSERT_NEAR(fd, ch->fd, 2.0);
+        TEST_ASSERT_NEAR(offset, ch->coff*fs, 0.6);
+        TEST_ASSERT_EQ_INT(N, ch->N);
+        TEST_ASSERT_NEAR(fs, ch->fs, 0.0);
+        TEST_ASSERT_TRUE(ch->acq->P_sum == NULL);
+        sdr_ch_update(ch, 2*ch->T, buff, ix);
+        TEST_ASSERT_EQ_INT(SDR_STATE_LOCK, ch->state);
+        TEST_ASSERT_EQ_INT(offset == 0 ? 2 : 1, ch->lock);
+        sdr_buff_free(buff);
+        sdr_ch_free(ch);
+    }
+    sdr_acq_decim = old_mode;
+    sdr_t_acq = old_t;
+    sdr_t_acq_ext = old_ext;
+}
+
 // Check fixed 20 ms L6 acquisition independently of common dwell settings.
 static void test_sdr_ch_l6_acq_fixed_dwell(void)
 {
@@ -313,13 +383,12 @@ static void test_sdr_ch_update_pilot_coherent_api(void)
 }
 
 // test sdr_ch_update() with synthetic L6D/E CSK signal -------------------------
-static void test_ch_update_l6_csk(const char *sig, int prn)
+static void test_ch_update_l6_csk(const char *sig, int prn, double fs)
 {
     static const int shift[] = {0, 1, 2, 3, 5, 37, 128, 254, 255}; // (chips)
     int n_sym = (int)(sizeof(shift) / sizeof(shift[0]));
     int len_code = 0, coff_smp = 33;
     uint32_t lcg = 12345;
-    double fs = 12e6;
     const int8_t *code = sdr_gen_code(sig, prn, &len_code);
     sdr_ch_t *ch = sdr_ch_new(sig, prn, fs, 0.0);
 
@@ -377,8 +446,10 @@ static void test_ch_update_l6_csk(const char *sig, int prn)
 // test sdr_ch_update() with L6D/L6E CSK signals --------------------------------
 static void test_sdr_ch_update_l6_csk(void)
 {
-    test_ch_update_l6_csk("L6D", 194);
-    test_ch_update_l6_csk("L6E", 204);
+    test_ch_update_l6_csk("L6D", 194, 12e6);
+    test_ch_update_l6_csk("L6E", 204, 12e6);
+    test_ch_update_l6_csk("L6D", 194, 16e6);
+    test_ch_update_l6_csk("L6E", 204, 16e6);
 }
 
 // Acquire changing CSK shifts across the cyclic code-phase boundary.
@@ -434,6 +505,7 @@ int main(void)
     TEST_RUN(test_sdr_ch_update_idle_api);
     TEST_RUN(test_sdr_ch_update_search_api);
     TEST_RUN(test_sdr_ch_update_assisted_search_api);
+    TEST_RUN(test_acq_decimation);
     TEST_RUN(test_sdr_ch_l6_acq_fixed_dwell);
     TEST_RUN(test_sdr_ch_update_lock_api);
     TEST_RUN(test_sdr_ch_update_pilot_coherent_api);

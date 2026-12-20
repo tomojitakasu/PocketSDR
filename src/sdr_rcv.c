@@ -406,6 +406,12 @@ int sdr_rcv_sat_stat(sdr_rcv_t *rcv, const char *sat, char *buff, int size)
             seph_t *seph = rcv->pvt->nav->seph + prn - MINPRNSBS;
             eph = timediff(sol->time, seph->t0) <= 360.0;
             svh = seph->svh;
+        } else if (sys == SYS_GPS) {
+            // Use PVT selection since LNAV and CNAV health bits differ.
+            double rs[6], dts[2], var;
+            eph = satpos(sol->time, sol->time, satno, EPHOPT_BRDC,
+                rcv->pvt->nav, rs, dts, &var, &svh);
+            if (!eph) svh = 0;
         } else {
             eph_t *eph1 = rcv->pvt->nav->eph + satno - 1;
             eph_t *eph2 = rcv->pvt->nav->eph + MAXSAT + satno - 1;
@@ -2327,7 +2333,7 @@ void sdr_rcv_setopt(const char *opt, double value)
     extern double sdr_t_dll, sdr_b_dll, sdr_b_pll, sdr_b_fll_w, sdr_b_fll_n;
     extern double sdr_max_dop, sdr_thres_cn0_l, sdr_thres_cn0_u, sdr_thres_pli;
     extern double sdr_t_lock_pvt, sdr_err_cn0;
-    extern int sdr_bump_jump, sdr_lost_th;
+    extern int sdr_bump_jump, sdr_lost_th, sdr_acq_decim;
     if      (!strcmp(opt, "epoch"      )) sdr_epoch       = value;
     else if (!strcmp(opt, "lag_epoch"  )) sdr_lag_epoch   = value;
     else if (!strcmp(opt, "el_mask"    )) sdr_el_mask     = value;
@@ -2335,6 +2341,9 @@ void sdr_rcv_setopt(const char *opt, double value)
     else if (!strcmp(opt, "err_cn0"    )) sdr_err_cn0     = value;
     else if (!strcmp(opt, "sp_corr"    )) sdr_sp_corr     = value;
     else if (!strcmp(opt, "t_acq"      )) sdr_t_acq       = value;
+    else if (!strcmp(opt, "acq_decim") &&
+             value >= 0.0 && value <= 3.0 && value == (int)value)
+        sdr_acq_decim = (int)value;
     else if (!strcmp(opt, "t_acq_ext"  ) && value > 0.0) sdr_t_acq_ext = value;
     else if (!strcmp(opt, "t_coh"      ) && value > 0.0) sdr_t_coh = value;
     else if (!strcmp(opt, "t_dll"      )) sdr_t_dll       = value;

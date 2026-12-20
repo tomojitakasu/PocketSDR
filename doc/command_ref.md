@@ -14,6 +14,7 @@
 - [pocket_dump](#sec-pocket_dump) - Capture digital IF data from Pocket SDR FE
 - [pocket_acq](#sec-pocket_acq) - GNSS signal acquisition from IF data
 - [pocket_trk](#sec-pocket_trk) - GNSS signal tracking, nav decoding, and PVT generation
+- [fftw_wisdom](#sec-fftw_wisdom) - Generate FFTW plans for the target machine
 - [pocket_web](#sec-pocket_web) - GNSS receiver server with Web UI
 - [pocket_snap](#sec-pocket_snap) - Snapshot positioning from IF data
 - [pocket_calib](#sec-pocket_calib) - Antenna array attitude and per-CH bias calibration
@@ -438,6 +439,7 @@ values are shown in the last column.
 | `sp_corr` | Early/late correlator spacing (chip) | `0.25` | `0.2` |
 | `t_acq` | Normal-acquisition integration time (s) | `0.02` | `0.02` |
 | `t_acq_ext` | Doppler-assisted acquisition integration time (s) | `0.10` | `0.10` |
+| `acq_decim` | Acquisition decimation (0 off, 1 L1CA/L1S, 2 also E1B/E1C, 3 all narrowband signals) | `3` | `3` |
 | `t_coh` | Requested synchronized-pilot PLL coherent interval (s) | `0.02` | `0.02` |
 | `t_dll` | DLL integration time (s) | `0.02` | `0.02` |
 | `b_dll` | DLL bandwidth (Hz) | `0.25` | `0.5` |
@@ -453,6 +455,22 @@ values are shown in the last column.
 | `bump_jump` | Enable BOC bump-jump (`0`/`1`) | `0` | `1` |
 | `max_acq` | Longest code period for unassisted scheduling (ms) | `4.0` | `4.0` |
 | `fast_acq` | Enable fast acquisition (`0`/`1`) | `0` | `0` |
+
+Acquisition decimation filters the mixed signal before the search FFT.
+The default `acq_decim = 3` enables the following signals. At 24 Msps input,
+each group uses its minimum rate. For other inputs the receiver selects the
+largest supported factor that divides the samples per code period and meets
+the minimum rate. It keeps the input rate when no factor qualifies.
+
+| Minimum rate | Signals |
+|---|---|
+| 6 Msps | L1CA, L1S, L2CM, L2CL, G1CA, G2CA, G1OCD, I5S, ISS |
+| 8 Msps | L1CB, L1CD, L1CP, G1OCP, G2OCP, E1B, E1C, B1I, B2I, B1CD, B1CP, I1SD, I1SP |
+
+The receiver does not detect the analog input bandwidth. Decimation can
+reduce sensitivity for wideband recordings of E1 and L1C pilot signals.
+Use `acq_decim = 1` to limit decimation to L1CA/L1S or `0` to disable it.
+All other signals and all tracking use the full input rate.
 
 Assisted acquisition uses the larger of `thres_cn0_ext` and the applicable
 tracking-loss threshold plus 1 dB. L6 tracking uses an internal `32.5 dB-Hz`
@@ -473,6 +491,35 @@ time and for a GNSS simulator. The last FIX position is inherited regardless of
 its time.
 
 All numeric keys other than `fftw_wisdom` are passed to `sdr_rcv_setopt()`.
+
+<div class="pagebreak"></div>
+<a id="sec-fftw_wisdom"></a>
+
+## fftw_wisdom - Generate FFTW plans for the target machine
+
+```text
+fftw_wisdom [-n size,...] [-r size,...] [file]
+```
+
+Build both the library and the program with `USE_FFTW=1`. Run the program
+on the receiver machine. PocketFFT does not use wisdom.
+
+- `-n` generates forward and backward complex transforms.
+- `-r` generates real-to-complex and complex-to-real transforms.
+- Both options accept comma-separated lengths and may be repeated. Omitting
+  both selects a single complex length of 48000.
+- The output file defaults to `fftw_wisdom.txt`. Each run replaces the file,
+  so include all the lengths you want to keep in one command.
+
+For example, to include a 16000-point complex transform and both L6 CSK paths,
+run the following command and select the new file before starting the receiver.
+
+```sh
+fftw_wisdom -n 16000,10800 -r 10800 fftw_l6.txt
+```
+
+The L6 CSK transforms use 10800 points at every sampling rate. The receiver
+can also run without wisdom. FFTW then estimates any missing plans at runtime.
 
 
 <div class="pagebreak"></div>

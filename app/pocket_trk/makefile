@@ -7,6 +7,9 @@ LIB = ../../lib
 BIN = ../../bin
 USE_SOAPY ?= 1
 USE_FFTW ?= 0
+ifeq ($(USE_FFTW),1)
+    OPTIONS += -DFFTW
+endif
 
 INCLUDE = -I$(SRC) -I$(LIB)/RTKLIB/src
 

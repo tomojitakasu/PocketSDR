@@ -59,7 +59,7 @@ extern "C" {
 
 // constants and macros ------------------------------------------------------
 #define SDR_LIB_NAME   "Pocket SDR" // library name
-#define SDR_LIB_VER    "0.23b"  // library version
+#define SDR_LIB_VER    "0.23"   // library version
 #define SDR_MAX_RFCH   8        // max number of RF channels
 #define SDR_MAX_SDEV   8        // max number of SoapySDR devices
 #define SDR_MAX_ARCH   8        // max number of array channels
@@ -541,6 +541,7 @@ float sdr_cpx_abs(sdr_cpx_t cpx);
 void sdr_cpx_mul(const sdr_cpx_t *a, const sdr_cpx_t *b, int N, float s,
     sdr_cpx_t *c);
 int sdr_cpx_fft(sdr_cpx_t *cpx1, int N, int dir, sdr_cpx_t *cpx2);
+int sdr_corr_real(float *data, int N, const sdr_cpx_t *code_fft, sdr_cpx_t *work);
 sdr_buff_t *sdr_buff_new(int N, int IQ);
 void sdr_buff_free(sdr_buff_t *buff);
 sdr_buff_t *sdr_read_data(const char *file, double fs, int IQ, double T,
@@ -549,6 +550,10 @@ int sdr_tag_write(const char *file, const char *prog, gtime_t time, int fmt,
     int nch, double fs, const double *fo, const int *IQ, const int *bits);
 int sdr_tag_read(const char *file, char *prog, gtime_t *time, int *fmt,
     int *nch, double *fs, double *fo, int *IQ, int *bits);
+int sdr_acq_factor(double fs, int N, double min_fs);
+int sdr_search_code_dft(const sdr_cpx_t *code_fft, const sdr_buff_t *buff,
+    int ix, int N, double fs, double fi, const float *fds, int len_fds,
+    int D, float *P);
 void sdr_search_code(const sdr_cpx_t *code_fft, double T,
     const sdr_buff_t *buff, int ix, int N, double fs, double fi,
     const float *fds, int len_fds, float *P);
@@ -599,6 +604,8 @@ void sdr_pack_bits(const uint8_t *data, int nbit, int nz, uint8_t *buff);
 void sdr_unpack_bits(const uint8_t *data, int nbit, uint8_t *buff);
 void sdr_unpack_data(uint32_t data, int nbit, uint8_t *buff);
 uint8_t sdr_xor_bits(uint32_t X);
+int sdr_plan_wisdom(int N, int real);
+int sdr_save_wisdom(const char *file);
 int sdr_gen_fftw_wisdom(const char *file, int N);
 sdr_lpf_t *sdr_lpf_new(double fc, double fs);
 void sdr_lpf_free(sdr_lpf_t *lpf);

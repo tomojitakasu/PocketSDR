@@ -2,6 +2,9 @@
 //  Unit tests for sdr_func.c.
 //
 #include "test_sdr.h"
+#if defined(FFTW)
+#include <fftw3.h>
+#endif
 
 #define TMP_DATA    "test_sdr_func_data.bin"
 #define TMP_TAG     "test_sdr_func_tag.bin"
@@ -96,6 +99,96 @@ static void test_sdr_cpx_api(void)
     sdr_cpx_free(b);
     sdr_cpx_free(c);
     sdr_cpx_free(NULL);
+}
+
+// Compare phase projection before and after circular code correlation.
+static void test_sdr_corr_real(void)
+{
+    const int sizes[] = {17, 32, 10800};
+    for (int k = 0; k < 3; k++) {
+        int N = sizes[k];
+        sdr_cpx_t *a = sdr_cpx_malloc(N), *b = sdr_cpx_malloc(N);
+        sdr_cpx_t *code = sdr_cpx_malloc(N);
+        float *x = (float *)sdr_cpx_malloc(N);
+        for (int i = 0; i < N; i++) {
+            a[i][0] = (i * 13 % 19) < 9 ? 1.0f : -1.0f;
+            a[i][1] = 0.0f;
+        }
+        TEST_ASSERT_TRUE(sdr_cpx_fft(a, N, SDR_FFT_FORWARD, code));
+        for (int i = 0; i < N; i++) {
+            code[i][1] *= -1.0f;
+            a[i][0] = (float)(i % 7 - 3);
+            a[i][1] = (float)(i % 11 - 5);
+            x[i] = a[i][0] * 0.6f - a[i][1] * 0.8f;
+        }
+        TEST_ASSERT_TRUE(sdr_cpx_fft(a, N, SDR_FFT_FORWARD, b));
+        sdr_cpx_mul(b, code, N, 1.0f / N / N, a);
+        TEST_ASSERT_TRUE(sdr_cpx_fft(a, N, SDR_FFT_BACKWARD, b));
+        TEST_ASSERT_TRUE(sdr_corr_real(x, N, code, a));
+        for (int i = 0; i < N; i++) {
+            TEST_ASSERT_NEAR(b[i][0] * 0.6f - b[i][1] * 0.8f, x[i], 2e-6);
+        }
+        sdr_cpx_free(a);
+        sdr_cpx_free(b);
+        sdr_cpx_free(code);
+        sdr_cpx_free((sdr_cpx_t *)x);
+    }
+}
+
+// Correlation with a unit impulse at lag two shifts the input and divides by N.
+static void test_sdr_corr_real_shift(void)
+{
+    const float samples[] = {3, -1, 4, 0, -5, 2, 7, -6};
+    const sdr_cpx_t H[] = {{1,0}, {0,1}, {-1,0}, {0,-1}, {1,0}};
+    sdr_cpx_t *work = sdr_cpx_malloc(6);
+    float *x = (float *)sdr_cpx_malloc(4);
+    memcpy(x, samples, sizeof(samples));
+    work[5][0] = 42.0f;
+    TEST_ASSERT_EQ_INT(0, sdr_corr_real(x, 0, H, work));
+    TEST_ASSERT_TRUE(!memcmp(x, samples, sizeof(samples)));
+    TEST_ASSERT_EQ_INT(1, sdr_corr_real(x, 8, H, work));
+    for (int i = 0; i < 8; i++) {
+        TEST_ASSERT_TRUE(isfinite(x[i]));
+        TEST_ASSERT_NEAR(samples[(i + 2) % 8] / 8.0, x[i], 1e-6);
+    }
+    TEST_ASSERT_NEAR(42.0, work[5][0], 0.0);
+    sdr_cpx_free((sdr_cpx_t *)x);
+    sdr_cpx_free(work);
+}
+
+// Check both TDM slots against scalar sums including the clipped final chip.
+static void test_sdr_bin_csk(void)
+{
+    const int sizes[] = {48000, 61380, 64000, 81839, 96000};
+    const double offsets[] = {0.0, 0.125, 0.5, 0.999999};
+    int L = 10230;
+    sdr_cpx_t *bins = sdr_cpx_malloc(L);
+    for (int n = 0; n < 5; n++) {
+        int N = sizes[n];
+        double s = (double)N / (2 * L);
+        sdr_cpx16_t *iq = (sdr_cpx16_t *)sdr_malloc(sizeof(*iq) * N);
+        for (int i = 0; i < N; i++) {
+            iq[i].I = i % 17 - 8;
+            iq[i].Q = i % 23 - 11;
+        }
+        for (int slot = 0; slot < 2; slot++) {
+            for (int m = 0; m < 4; m++) {
+                sdr_bin_csk(iq, N, 2 * L, slot, offsets[m], bins);
+                for (int i = 0; i < L; i++) {
+                    double t = (offsets[m] + slot * s) + i * (2 * s);
+                    int I = 0, Q = 0;
+                    for (int j = (int)ceil(t); j < t + s && j < N; j++) {
+                        I += iq[j].I;
+                        Q += iq[j].Q;
+                    }
+                    TEST_ASSERT_EQ_INT(I, bins[i][0]);
+                    TEST_ASSERT_EQ_INT(Q, bins[i][1]);
+                }
+            }
+        }
+        sdr_free(iq);
+    }
+    sdr_cpx_free(bins);
 }
 
 // sdr_buff_new(), sdr_buff_free(), sdr_read_data() ----------------------------
@@ -225,6 +318,9 @@ static void ref_mix_carr(const sdr_buff_t *buff, int ix, int N, double fs,
     for (int i = 0; i < N; i++, p += s) {
         int k = p >> 24, I = SDR_CPX8_I(buff->data[ix+i]);
         int Q = SDR_CPX8_Q(buff->data[ix+i]);
+#if defined(NEON) && !defined(MIX_LUT_SCALAR)
+        if (i < N / 16 * 16) k &= ~3; // 64 phases in full NEON blocks
+#endif
         int cI = (int)floor(cos(-2.0 * PI * k / 256) / SDR_CSCALE + 0.5);
         int cQ = (int)floor(sin(-2.0 * PI * k / 256) / SDR_CSCALE + 0.5);
         IQ[i].I = (int8_t)(I * cI - Q * cQ);
@@ -248,6 +344,20 @@ static void test_sdr_mix_carr_equiv(void)
         ref_mix_carr(buff, ix, N, 24e6, fc, phi, ref);
         sdr_mix_carr(buff, ix, N, 24e6, fc, phi, IQ);
         TEST_ASSERT_TRUE(!memcmp(IQ, ref, sizeof(sdr_cpx16_t) * N));
+    }
+    sdr_buff_free(buff);
+}
+
+// Check all packed I/Q values at each carrier phase, including byte overflow.
+static void test_sdr_mix_carr_phases(void)
+{
+    sdr_buff_t *buff = sdr_buff_new(256, 2);
+    sdr_cpx16_t IQ[256], ref[256];
+    for (int d = 0; d < 256; d++) {
+        memset(buff->data, d, 256);
+        ref_mix_carr(buff, 0, 256, 16e6, 62500.0, 0.0, ref);
+        sdr_mix_carr(buff, 0, 256, 16e6, 62500.0, 0.0, IQ);
+        TEST_ASSERT_TRUE(!memcmp(IQ, ref, sizeof(IQ)));
     }
     sdr_buff_free(buff);
 }
@@ -304,6 +414,120 @@ static void test_sdr_corr_api(void)
         TEST_ASSERT_NEAR(1.0, P[i], 1e-6);
     }
     sdr_buff_free(buff);
+}
+
+// Select the largest supported divisor at and just below bandwidth limits.
+static void test_sdr_acq_factor(void)
+{
+    TEST_ASSERT_EQ_INT(1, sdr_acq_factor(4e6, 4000, 6e6));
+    TEST_ASSERT_EQ_INT(1, sdr_acq_factor(24e6, 24001, 6e6));
+    TEST_ASSERT_EQ_INT(1, sdr_acq_factor(16e6 - 1, 16000, 8e6));
+    TEST_ASSERT_EQ_INT(2, sdr_acq_factor(16e6, 16000, 8e6));
+    TEST_ASSERT_EQ_INT(3, sdr_acq_factor(24e6, 96000, 8e6));
+    TEST_ASSERT_EQ_INT(4, sdr_acq_factor(30e6, 30000, 6e6));
+    TEST_ASSERT_EQ_INT(6, sdr_acq_factor(48e6, 48012, 6e6));
+    TEST_ASSERT_EQ_INT(8, sdr_acq_factor(96e6, 96000, 6e6));
+}
+
+// Two quadrature impulses a quarter period apart give known powers in four bins.
+static void test_sdr_search_code_dft(void)
+{
+    enum { N = 64, ix = 45 };
+    const float fds[] = {0, 250000, 500000, 750000};
+    const float power[] = {2, 4, 2, 0};
+    const sdr_cpx_t H[] = {{2,0}, {1,1}, {0,0}, {1,-1}};
+    sdr_buff_t *buff = sdr_buff_new(N, 2);
+    sdr_cpx_t *code = sdr_cpx_malloc(N);
+    memset(buff->data, 0, N);
+    buff->data[(ix + N/4) % N] = pack_cpx8(1, 0);
+    buff->data[(ix + N/2) % N] = pack_cpx8(0, 1);
+    for (int i = 0; i < N; i++) {
+        code[i][0] = N * H[i % 4][0];
+        code[i][1] = N * H[i % 4][1];
+    }
+    for (int d = 1; d <= 2; d++) {
+        int M = N / d;
+        double amp = 11.0 * SDR_CSCALE * (d == 1 ? 1.0 : 0.357823235);
+        float P[4*N+1] = {0};
+        P[4*M] = -1.0f;
+        for (int pass = 1; pass <= 2; pass++) {
+            TEST_ASSERT_EQ_INT(1, sdr_search_code_dft(code, buff, ix, N, 16e6,
+                0.0, fds, 4, d, P));
+            for (int i = 0; i < 4; i++) {
+                TEST_ASSERT_TRUE(isfinite(P[i*M + M/4]));
+                TEST_ASSERT_NEAR(pass * power[i] * amp * amp, P[i*M + M/4], 3e-6);
+            }
+            TEST_ASSERT_NEAR(-1.0, P[4*M], 0.0);
+        }
+    }
+    sdr_cpx_free(code);
+    sdr_buff_free(buff);
+}
+
+// Invalid factors, lengths and Doppler offsets must leave the output untouched.
+static void test_sdr_search_code_dft_invalid(void)
+{
+    const struct { int N, D; float fd; } cases[] = {
+        {60, 0, 0}, {60, 5, 0}, {60, 10, 0}, {62, 2, 0},
+        {64, 1, 125000}, {64, 2, -250000}, {64, 2, 4000000}
+    };
+    sdr_buff_t *buff = sdr_buff_new(64, 2);
+    sdr_cpx_t *code = sdr_cpx_malloc(64);
+    float P[128], saved[128];
+    for (int i = 0; i < 128; i++) P[i] = saved[i] = (float)i;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(*cases); i++) {
+        float fds[] = {0, cases[i].fd};
+        TEST_ASSERT_EQ_INT(0, sdr_search_code_dft(code, buff, 0, cases[i].N,
+            16e6, 0.0, fds, 2, cases[i].D, P));
+        TEST_ASSERT_TRUE(!memcmp(P, saved, sizeof(P)));
+    }
+    sdr_cpx_free(code);
+    sdr_buff_free(buff);
+}
+
+// Use a flat code spectrum to check decimated mixer power and FIR alignment.
+static void test_acq_fir(void)
+{
+    const int factors[] = {2, 3, 4, 6, 8};
+    const double center[] = {0.357823235, 0.238195869, 0.178574620,
+                             0.119017384, 0.089256871};
+    const int M = 130, ix = 397;
+    float fds[] = {0.0f, 125.0f};
+    for (int k = 0; k < 5; k++) {
+        int d = factors[k], N = M*d;
+        double fs = 6e6*d;
+        TEST_ASSERT_EQ_INT(d, sdr_acq_factor(fs, N/2, 6e6));
+        sdr_buff_t *buff = sdr_buff_new(N, 2);
+        sdr_cpx_t *H = sdr_cpx_malloc(N);
+        float P[131] = {0};
+        P[M] = -1.0f;
+        for (int i = 0; i < N; i++) {
+            H[i][0] = (float)N;
+            H[i][1] = 0.0f;
+            buff->data[i] = 0;
+        }
+        int start = ix % N;
+        buff->data[(start + 37*d) % N] = pack_cpx8(3, -4);
+        buff->data[(start + N - d) % N] = pack_cpx8(-4, 3);
+        TEST_ASSERT_TRUE(sdr_search_code_dft(H, buff, start, N, fs, 0.0,
+            fds, 1, d, P));
+        double peak = 5.0 * 11.0 * SDR_CSCALE * center[k];
+        TEST_ASSERT_NEAR(peak * peak, P[37], 2e-6);
+        TEST_ASSERT_NEAR(peak * peak, P[M-1], 2e-6);
+        for (int i = 0; i < M; i++) {
+            if (abs(i - 37) > 5 && i < M-6) TEST_ASSERT_NEAR(0.0, P[i], 1e-10);
+            P[i] = 0.0f;
+        }
+        for (int i = 0; i < N; i++) buff->data[i] = pack_cpx8(3, 0);
+        TEST_ASSERT_TRUE(sdr_search_code_dft(H, buff, start, N, fs, fs/4,
+            fds, 1, d, P));
+        for (int i = 5; i < M-5; i++) TEST_ASSERT_TRUE(P[i] < 4e-5f);
+        TEST_ASSERT_TRUE(!sdr_search_code_dft(H, buff, start, N, fs, 0.0,
+            fds, 2, d, P));
+        TEST_ASSERT_NEAR(-1.0, P[M], 0.0);
+        sdr_cpx_free(H);
+        sdr_buff_free(buff);
+    }
 }
 
 // generate prefix sums of code bank ---------------------------------------------
@@ -429,6 +653,47 @@ static void test_sdr_corr_std_equiv(void)
     }
     sdr_free(code_sum);
     sdr_free(code);
+    sdr_buff_free(buff);
+}
+
+// Compare four and six taps with the same correlations plus a monitor tap.
+static void test_sdr_corr_std_wraps(void)
+{
+    const int N = 8192 + 13;
+    const double pos[] = {0, -0.39, 0.39, -80, -7.82, 7.82, 20};
+    const double offsets[] = {0, 0.2, 15.8, 16, 4095.75, 4096, N - 0.25};
+    sdr_buff_t *buff = sdr_buff_new(N + 47, 2);
+    int8_t *a = (int8_t *)sdr_malloc(N * SDR_N_CODES);
+    int8_t *b = (int8_t *)sdr_malloc(N * SDR_N_CODES);
+    for (int i = 0; i < buff->N; i++) {
+        buff->data[i] = i % 5 ? pack_cpx8(i % 7 - 3, i % 5 - 2) : pack_cpx8(-8, -8);
+    }
+    for (int i = 0; i < N * SDR_N_CODES; i++) {
+        a[i] = (int8_t)(i % 81 - 40);
+        b[i] = (int8_t)(i % 43 - 21);
+    }
+    int32_t *sa = gen_code_sum(a, N), *sb = gen_code_sum(b, N);
+    for (int n = 4; n <= 6; n += 2) {
+        for (size_t k = 0; k < sizeof(offsets) / sizeof(*offsets); k++) {
+            for (int pol = -1; pol <= 1; pol++) {
+                sdr_cpx_t ref[7], corr[7], Cref[2], C[2];
+                int ix = pol < 0 ? buff->N - 37 : 13;
+                double fc = pol ? -3150.0 : 7.42e6;
+                sdr_corr_std2(buff, ix, N, 16e6, fc, 0.71, a, sa, NULL, NULL,
+                    b, sb, NULL, NULL, SDR_CBOC_SCALE, offsets[k], pos, 7, pol,
+                    ref, Cref);
+                sdr_corr_std2(buff, ix, N, 16e6, fc, 0.71, a, sa, NULL, NULL,
+                    b, sb, NULL, NULL, SDR_CBOC_SCALE, offsets[k], pos, n, pol,
+                    corr, C);
+                TEST_ASSERT_TRUE(!memcmp(ref, corr, n * sizeof(*corr)));
+                TEST_ASSERT_TRUE(!memcmp(Cref, C, sizeof(C)));
+            }
+        }
+    }
+    sdr_free(sa);
+    sdr_free(sb);
+    sdr_free(a);
+    sdr_free(b);
     sdr_buff_free(buff);
 }
 
@@ -744,6 +1009,41 @@ static void test_sdr_fftw_wisdom_api(void)
     TEST_ASSERT_EQ_INT(1, sdr_gen_fftw_wisdom(TMP_WISDOM, 4));
 }
 
+// Save a mix of lengths and transform types and reload without replanning.
+static void test_sdr_plan_save_wisdom(void)
+{
+#if defined(FFTW)
+    fftwf_forget_wisdom();
+#endif
+    TEST_ASSERT_EQ_INT(0, sdr_plan_wisdom(0, 0));
+    TEST_ASSERT_EQ_INT(0, sdr_plan_wisdom(-1, 1));
+    TEST_ASSERT_EQ_INT(1, sdr_plan_wisdom(16, 0));
+    TEST_ASSERT_EQ_INT(1, sdr_plan_wisdom(32, 0));
+    TEST_ASSERT_EQ_INT(1, sdr_plan_wisdom(16, 1));
+    TEST_ASSERT_EQ_INT(1, sdr_save_wisdom(TMP_WISDOM));
+#if defined(FFTW)
+    TEST_ASSERT_EQ_INT(0, sdr_save_wisdom(TMP_WISDOM "/invalid"));
+    fftwf_forget_wisdom();
+    TEST_ASSERT_TRUE(fftwf_import_wisdom_from_filename(TMP_WISDOM));
+    sdr_cpx_t *a = sdr_cpx_malloc(32), *b = sdr_cpx_malloc(32);
+    unsigned flags = FFTW_WISDOM_ONLY | FFTW_MEASURE;
+    fftwf_plan plans[] = {
+        fftwf_plan_dft_1d(16, a, b, FFTW_FORWARD, flags),
+        fftwf_plan_dft_1d(16, b, a, FFTW_BACKWARD, flags),
+        fftwf_plan_dft_1d(32, a, b, FFTW_FORWARD, flags),
+        fftwf_plan_dft_1d(32, b, a, FFTW_BACKWARD, flags),
+        fftwf_plan_dft_r2c_1d(16, (float *)a, b, flags),
+        fftwf_plan_dft_c2r_1d(16, b, (float *)a, flags)
+    };
+    for (size_t i = 0; i < sizeof(plans) / sizeof(*plans); i++) {
+        TEST_ASSERT_TRUE(plans[i] != NULL);
+        fftwf_destroy_plan(plans[i]);
+    }
+    sdr_cpx_free(a);
+    sdr_cpx_free(b);
+#endif
+}
+
 // sdr_lpf_new(), sdr_lpf_free(), sdr_lpf_apply() ------------------------------
 static void test_sdr_lpf_api(void)
 {
@@ -804,12 +1104,21 @@ int main(void)
     cleanup_files();
     TEST_RUN(test_sdr_func_init_api);
     TEST_RUN(test_sdr_cpx_api);
+    TEST_RUN(test_sdr_corr_real);
+    TEST_RUN(test_sdr_corr_real_shift);
+    TEST_RUN(test_sdr_bin_csk);
     TEST_RUN(test_sdr_buff_read_api);
     TEST_RUN(test_sdr_tag_api);
     TEST_RUN(test_sdr_mix_carr_api);
     TEST_RUN(test_sdr_mix_carr_equiv);
+    TEST_RUN(test_sdr_mix_carr_phases);
     TEST_RUN(test_sdr_corr_api);
+    TEST_RUN(test_sdr_acq_factor);
+    TEST_RUN(test_sdr_search_code_dft);
+    TEST_RUN(test_sdr_search_code_dft_invalid);
+    TEST_RUN(test_acq_fir);
     TEST_RUN(test_sdr_corr_std_equiv);
+    TEST_RUN(test_sdr_corr_std_wraps);
     TEST_RUN(test_sdr_corr_std_cpx_code_equiv);
     TEST_RUN(test_sdr_corr_std2_precombined);
     TEST_RUN(test_sdr_search_helper_api);
@@ -820,6 +1129,7 @@ int main(void)
     TEST_RUN(test_sdr_parse_add_api);
     TEST_RUN(test_sdr_bit_api);
     TEST_RUN(test_sdr_fftw_wisdom_api);
+    TEST_RUN(test_sdr_plan_save_wisdom);
     TEST_RUN(test_sdr_lpf_api);
     TEST_RUN(test_sdr_lpf_apply_equiv);
     cleanup_files();

@@ -35,7 +35,7 @@ libpocketfft.so: $(OBJ)
 libpocketfft.a: $(OBJ)
 	$(AR) r $@ $(OBJ)
 
-pocketfft_wrap.o: $(SRC)/pocketfft_wrap.cpp
+pocketfft_wrap.o: $(SRC)/pocketfft_wrap.cpp $(SRC)/pocketfft.h $(SRC)/pocketfft_hdronly.h
 	$(CC) -c $(CFLAGS) $<
 
 clean:

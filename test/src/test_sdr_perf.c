@@ -48,8 +48,8 @@ typedef struct {
     int8_t *code_Q;
     int32_t *code_sum_Q;
     sdr_cpx_t corr[SDR_MAX_CORR], C[2];
-    double pos[4];
-    int N;
+    double pos[6];
+    int N, npos;
 } corr_std_ctx_t;
 
 typedef struct {
@@ -86,6 +86,7 @@ typedef struct {
     sdr_ch_t *ch;
     sdr_buff_t *buff;
     double time;
+    int coherent;
 } ch_l6_ctx_t;
 
 // get high-resolution time ----------------------------------------------------
@@ -245,7 +246,7 @@ static void bench_corr_std(void *ctx)
 {
     corr_std_ctx_t *p = (corr_std_ctx_t *)ctx;
     sdr_corr_std(&p->buff, 17, p->N, 24e6, -4200.0, 0.125, p->code,
-        p->code_sum, NULL, NULL, 1, 0.35, p->pos, 4, 0, p->corr, p->C);
+        p->code_sum, NULL, NULL, 1, 0.35, p->pos, p->npos, 0, p->corr, p->C);
     perf_sink += p->corr[0][0];
 }
 
@@ -327,6 +328,10 @@ static void bench_ch_update_l6(void *ctx)
 {
     ch_l6_ctx_t *p = (ch_l6_ctx_t *)ctx;
     p->ch->state = SDR_STATE_LOCK;
+    for (int i = SDR_N_HIST - 8; i < SDR_N_HIST; i++) {
+        p->ch->trk->P[i][0] = p->coherent ? 0.8f : 0.0f;
+        p->ch->trk->P[i][1] = p->coherent ? 0.6f : 0.0f;
+    }
     p->time += p->ch->T;
     sdr_ch_update(p->ch, p->time, p->buff, 0);
     perf_sink += p->ch->trk->C[0][0];
@@ -345,7 +350,10 @@ static void run_ch_update_l6_cases(void)
         TEST_ASSERT_TRUE(ctx.ch != NULL);
         ctx.buff = test_buff_new(N * 2);
         ctx.time = 0.0;
-        run_bench("sdr_ch_update(L6D)", N, N, bench_ch_update_l6, &ctx);
+        ctx.coherent = 0;
+        run_bench("sdr_ch_update(L6D,power)", N, N, bench_ch_update_l6, &ctx);
+        ctx.coherent = 1;
+        run_bench("sdr_ch_update(L6D,coh)", N, N, bench_ch_update_l6, &ctx);
         test_buff_free(ctx.buff);
         sdr_ch_free(ctx.ch);
     }
@@ -436,7 +444,7 @@ static void run_main_size_case(const char *api, int N, int8_t *code_I,
         sdr_free(ctx.IQ);
         sdr_free(ctx.buff.data);
     }
-    else if (!strcmp(api, "sdr_corr_std")) {
+    else if (!strcmp(api, "sdr_corr_std") || !strcmp(api, "sdr_corr_std(6)")) {
         corr_std_ctx_t ctx;
         
         ctx.N = N;
@@ -452,6 +460,9 @@ static void run_main_size_case(const char *api, int N, int8_t *code_I,
         ctx.pos[1] = 0.0;
         ctx.pos[2] = 0.5;
         ctx.pos[3] = 1.0;
+        ctx.pos[4] = -11.73;
+        ctx.pos[5] =  11.73;
+        ctx.npos = !strcmp(api, "sdr_corr_std") ? 4 : 6;
         run_bench(api, N, N, bench_corr_std, &ctx);
         sdr_free(ctx.code_sum);
         sdr_free(ctx.code);
@@ -587,6 +598,7 @@ int main(int argc, char **argv)
     run_main_api_cases("sdr_lpf_apply", code_I, len_code);
     run_main_api_cases("sdr_mix_carr", code_I, len_code);
     run_main_api_cases("sdr_corr_std", code_I, len_code);
+    run_main_api_cases("sdr_corr_std(6)", code_I, len_code);
     run_main_api_cases("sdr_corr_std(cpx)", code_I, len_code);
     run_main_api_cases("sdr_corr_fft", code_I, len_code);
     run_ch_update_l6_cases();

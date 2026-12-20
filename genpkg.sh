@@ -3,7 +3,7 @@
 # generate package
 #
 PRG=PocketSDR
-VER=0.23b
+VER=0.23
 
 cd ..
 

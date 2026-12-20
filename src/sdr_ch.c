@@ -115,6 +115,7 @@ double sdr_thres_cn0_ext = THRES_CN0_EXT;
 double sdr_thres_pli = THRES_PLI; // carrier lock detector threshold
 int sdr_lost_th = LOST_TH; // lost decision count
 int sdr_bump_jump = 0;
+int sdr_acq_decim = 3; // 0: off, 1: L1CA/L1S, 2: also E1B/C, 3: all narrowband
 double sdr_e5ab_off = 0.0;  // E5b-E5a group-delay (s)
 double sdr_bump_k = BUMP_K; // bump-jump threshold
 
@@ -306,11 +307,42 @@ static void corr_e5abq(sdr_ch_t *ch, const sdr_buff_t *buff, int ix, double fc,
     cal_e5abq_pol(ch, C1a, C1b, sa1 * sb1, sa2 * sb2);
 }
 
+typedef struct {
+    sdr_acq_t acq;
+    int decim;
+} acq_state_t;
+
+// Choose a fixed acquisition rate for the lifetime of the channel.
+static int acq_factor(const char *sig, double fs, int N)
+{
+    static const struct {
+        const char *sig;
+        int mode;
+        double min_fs;
+    } signals[] = {
+        {"L1CA", 1, 6e6}, {"L1S",  1, 6e6},
+        {"E1B",  2, 8e6}, {"E1C",  2, 8e6},
+        {"L2CM", 3, 6e6}, {"L2CL", 3, 6e6}, {"G1CA", 3, 6e6}, {"G2CA", 3, 6e6},
+        {"G1OCD",3, 6e6}, {"I5S",  3, 6e6}, {"ISS",  3, 6e6},
+        {"L1CB", 3, 8e6}, {"L1CD", 3, 8e6}, {"L1CP", 3, 8e6},
+        {"G1OCP",3, 8e6}, {"G2OCP",3, 8e6}, {"B1I",  3, 8e6}, {"B2I",  3, 8e6},
+        {"B1CD", 3, 8e6}, {"B1CP", 3, 8e6}, {"I1SD", 3, 8e6}, {"I1SP", 3, 8e6}
+    };
+    for (size_t i = 0; i < sizeof(signals) / sizeof(*signals); i++) {
+        if (sdr_acq_decim >= signals[i].mode && !strcmp(sig, signals[i].sig)) {
+            return sdr_acq_factor(fs, N, signals[i].min_fs);
+        }
+    }
+    return 1;
+}
+
 // new signal acquisition ------------------------------------------------------
 static sdr_acq_t *acq_new(const char *sig, int prn, const int8_t *code,
     int len_code, double T, double fs, int N)
 {
-    sdr_acq_t *acq = (sdr_acq_t *)sdr_malloc(sizeof(sdr_acq_t));
+    acq_state_t *state = (acq_state_t *)sdr_malloc(sizeof(acq_state_t));
+    sdr_acq_t *acq = &state->acq;
+    state->decim = acq_factor(sig, fs, N);
     
     acq->code_fft = sdr_cpx_malloc(2 * N);
     if (!strcmp(sig, "E5ABQ")) {
@@ -647,6 +679,16 @@ static int csk_acq_peak(const float *power, int N, int grid)
     return peak;
 }
 
+// Interpolate an interior code-phase peak on the reduced grid.
+static double acq_peak_offset(const float *p, int n, int j)
+{
+    if (j <= 0 || j >= n - 1) return 0.0;
+    double a = p[j-1], b = p[j], c = p[j+1], den = a - 2.0*b + c;
+    if (den >= 0.0) return 0.0;
+    double delta = 0.5 * (a - c) / den;
+    return fabs(delta) <= 0.5 ? delta : 0.0;
+}
+
 // search signal ---------------------------------------------------------------
 static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     int ix)
@@ -657,6 +699,8 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     int n = ch->acq->len_fds;
     int csk = !strcmp(ch->sig, "L6D") || !strcmp(ch->sig, "L6E");
     int nc = CSK_ACQ_L * CSK_ACQ_Q;
+    acq_state_t *state = (acq_state_t *)ch->acq;
+    int D = state->decim, N = ch->N / D;
     
     if (assisted) { // assist by external Doppler
         int nw = (ch->acq->fd_ext_n > 0) ? ch->acq->fd_ext_n : 3;
@@ -671,12 +715,22 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
     if (!ch->acq->P_sum || ch->acq->n_sum == 0) {
         sdr_free(ch->acq->P_sum);
         ch->acq->P_sum = (float *)sdr_malloc(sizeof(float) *
-            (2 * ch->N + (csk ? nc : 0)) * n);
+            (2 * N + (csk ? nc : 0)) * n);
     }
-    if (csk) memset(ch->acq->P_sum, 0, sizeof(float) * 2 * ch->N * n);
-    // parallel code search and non-coherent integration
-    sdr_search_code(ch->acq->code_fft, ch->T, buff, ix, 2 * ch->N, ch->fs,
-        ch->fi, fds, n, ch->acq->P_sum);
+    if (D > 1 && !sdr_search_code_dft(ch->acq->code_fft, buff, ix, 2 * ch->N,
+            ch->fs, ch->fi, fds, n, D, ch->acq->P_sum)) {
+        // Restart at full rate if the bins cannot share a reduced DFT.
+        state->decim = D = 1;
+        N = ch->N;
+        sdr_free(ch->acq->P_sum);
+        ch->acq->P_sum = (float *)sdr_malloc(sizeof(float) * 2 * N * n);
+        ch->acq->n_sum = 0;
+    }
+    if (D == 1) {
+        if (csk) memset(ch->acq->P_sum, 0, sizeof(float) * 2 * N * n);
+        sdr_search_code(ch->acq->code_fft, ch->T, buff, ix, 2 * N, ch->fs,
+            ch->fi, fds, n, ch->acq->P_sum);
+    }
     ch->acq->n_sum++;
     if (csk) csk_acq_sum(ch->acq->P_sum, ch->N, n,
         ch->acq->P_sum + 2 * ch->N * n);
@@ -687,7 +741,7 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
         
         // search max correlation power
         float *metric = csk ? ch->acq->P_sum + 2 * ch->N * n : ch->acq->P_sum;
-        int stride = csk ? nc : 2 * ch->N, nphase = csk ? nc : ch->N;
+        int stride = csk ? nc : 2 * N, nphase = csk ? nc : N;
         float cn0 = sdr_corr_max(metric, stride, nphase, n, ch->T, idx);
         ch->acq->stat = cn0;
         
@@ -700,6 +754,10 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
             int peak = csk ? csk_acq_peak(ch->acq->P_sum + idx[0]*2*ch->N,
                 ch->N, idx[1]) : idx[1];
             double coff = peak / ch->fs;
+            if (D > 1) {
+                double delta = acq_peak_offset(metric + idx[0]*stride, N, peak);
+                coff = (peak + delta) * D / ch->fs;
+            }
             double track_cn0 = cn0;
             if (csk) {
                 const float *p = ch->acq->P_sum + idx[0]*2*ch->N;
@@ -923,12 +981,6 @@ static int CSK(sdr_ch_t *ch, const sdr_cpx16_t *IQ, double coff_frc)
     int L = ch->len_code / 2;
     sdr_bin_csk(IQ, ch->N, ch->len_code, !strcmp(ch->sig, "L6E") ? 1 : 0,
         coff_frc, cpx);
-    memset(cpx + L, 0, sizeof(sdr_cpx_t) * (M - L));
-    // correlate with periodically extended code (X[s] = cpx[M - W + s])
-    if (sdr_cpx_fft(cpx, M, SDR_FFT_FORWARD, cpx + M)) {
-        sdr_cpx_mul(cpx + M, ch->trk->code_fft, M, 1.0f / M / M, cpx + M);
-        (void)sdr_cpx_fft(cpx + M, M, SDR_FFT_BACKWARD, cpx);
-    }
     // narrow peak search range by code shift reference after L6 frame sync
     int i0 = -255, i1 = 255, ref = ch->trk->csk_ref;
     if (ch->nav->fsync > 0 && ref >= 0) {
@@ -945,13 +997,32 @@ static int CSK(sdr_ch_t *ch, const sdr_cpx16_t *IQ, double coff_frc)
     double R = sqrt(SQR(I) + SQR(Q));
     int coh = A > 0.0 && R >= CSK_TH_COH * A; // phase coherence test
     float cs = coh ? (float)(I / R) : 0.0f, sn = coh ? (float)(Q / R) : 0.0f;
-    
+    // Projection commutes with correlation against the real spreading code.
+    float *score = (float *)(cpx + M);
+    int real = 0;
+    if (coh) {
+        for (int i = 0; i < L; i++) {
+            score[i] = cpx[i][0] * cs + cpx[i][1] * sn;
+        }
+        memset(score + L, 0, sizeof(float) * (M - L));
+        real = sdr_corr_real(score, M, ch->trk->code_fft, cpx);
+    }
+    if (!real) {
+        memset(cpx + L, 0, sizeof(sdr_cpx_t) * (M - L));
+        if (!sdr_cpx_fft(cpx, M, SDR_FFT_FORWARD, cpx + M)) return 0;
+        sdr_cpx_mul(cpx + M, ch->trk->code_fft, M, 1.0f / M / M, cpx + M);
+        if (!sdr_cpx_fft(cpx + M, M, SDR_FFT_BACKWARD, cpx)) return 0;
+        for (int j = M - W + i0; j <= M - W + i1; j++) {
+            const float *c = cpx[j];
+            score[j] = coh ? c[0] * cs + c[1] * sn : SQR(c[0]) + SQR(c[1]);
+        }
+    }
+
     // detect correlation peak (coherent if phase reference available)
     double P1 = 0.0, P2 = 0.0;
     int ix = i0, ix2 = i0;
     for (int i = i0; i <= i1; i++) {
-        const float *c = cpx[M - W + i];
-        double P = coh ? c[0] * cs + c[1] * sn : SQR(c[0]) + SQR(c[1]);
+        double P = score[M - W + i];
         if (P <= P1) continue;
         P1 = P;
         ix = i;
@@ -960,8 +1031,7 @@ static int CSK(sdr_ch_t *ch, const sdr_cpx16_t *IQ, double coff_frc)
     uint8_t sym = (uint8_t)(255 - ix % 256);
     for (int i = i0; i <= i1; i++) {
         if ((uint8_t)(255 - i % 256) == sym) continue;
-        const float *c = cpx[M - W + i];
-        double P = coh ? c[0] * cs + c[1] * sn : SQR(c[0]) + SQR(c[1]);
+        double P = score[M - W + i];
         if (P <= P2) continue;
         P2 = P;
         ix2 = i;

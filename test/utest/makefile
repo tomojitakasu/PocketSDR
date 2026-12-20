@@ -173,7 +173,8 @@ CFLAGS_test_sdr_nav   = $(CFLAGS) -DSDR_NAV_TEST
 all: $(TARGETS)
 
 define BUILD_TEST
-$(1)$(EXE): $(TEST_SRC)/$(1).c $$(SRC_$(1)) $(TEST_SRC)/test_sdr.h $(LIBDEP)
+$(1)$(EXE): $(TEST_SRC)/$(1).c $$(SRC_$(1)) $(TEST_SRC)/test_sdr.h \
+    $(SRC)/pocket_sdr.h $(LIBDEP)
 	$(CC) $$(or $$(CFLAGS_$(1)),$$(CFLAGS)) $(LDFLAGS) -o $$@ $(TEST_SRC)/$(1).c $$(SRC_$(1)) $(LDLIBS)
 endef
 
