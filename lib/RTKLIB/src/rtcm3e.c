@@ -2293,7 +2293,7 @@ static int encode_msm_cnr(rtcm_t *rtcm, int i, const float *cnr, int ncell)
     
     for (j=0;j<ncell;j++) {
         cnr_val=ROUND(cnr[j]/1.0);
-        setbitu(rtcm->buff,i,6,cnr_val); i+=6;
+        setbitu(rtcm->buff,i,6,MIN(cnr_val,63)); i+=6;
     }
     return i;
 }
@@ -2304,7 +2304,7 @@ static int encode_msm_cnr_ex(rtcm_t *rtcm, int i, const float *cnr, int ncell)
     
     for (j=0;j<ncell;j++) {
         cnr_val=ROUND(cnr[j]/0.0625);
-        setbitu(rtcm->buff,i,10,cnr_val); i+=10;
+        setbitu(rtcm->buff,i,10,MIN(cnr_val,1023)); i+=10;
     }
     return i;
 }

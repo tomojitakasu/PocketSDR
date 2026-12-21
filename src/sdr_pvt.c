@@ -917,7 +917,8 @@ static void update_obs(sdr_pvt_t *pvt, sdr_ch_t *ch)
     obs->data[i].P[idx] = P;
     obs->data[i].L[idx] = gen_cphas(pvt, ch);
     obs->data[i].D[idx] = (float)ch->fd;
-    obs->data[i].SNR[idx] = (uint16_t)(ch->cn0 / SNR_UNIT + 0.5);
+    double snr = ch->cn0 / SNR_UNIT + 0.5;
+    obs->data[i].SNR[idx] = (uint16_t)fmin(UINT16_MAX, fmax(0.0, snr));
     if (ch->slip || ch->lock * ch->T <= 2.0 || fabs(ch->trk->err_phas) > 0.25) {
         obs->data[i].LLI[idx] |= 1; // PLL unlock
     }

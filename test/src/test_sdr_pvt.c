@@ -242,6 +242,45 @@ static void test_sdr_pvt_udobs_update_api(void)
     cleanup_files();
 }
 
+// test C/N0 saturation in observations and RTCM3 MSM messages ------------------
+static void test_sdr_pvt_udobs_snr_saturate(void)
+{
+    sdr_rcv_t rcv;
+    sdr_pvt_t *pvt = new_test_pvt(&rcv);
+    sdr_ch_t ch;
+    sdr_trk_t trk;
+    sdr_nav_t nav;
+    const double cn0[] = {-1.0, 65.4, 65.535, 70.0};
+    const int snr[] = {0, 65400, 65535, 65535};
+
+    setup_channel(&ch, &trk, &nav);
+    pvt->time = gpst2time(ch.week, ch.tow * 1e-3 + 0.075);
+    pvt->ix = 123456;
+    for (int i = 0; i < 4; i++) {
+        ch.cn0 = cn0[i];
+        sdr_pvt_udobs(pvt, pvt->ix, &ch);
+        TEST_ASSERT_EQ_INT(1, pvt->obs->n);
+        TEST_ASSERT_EQ_INT(snr[i], pvt->obs->data[0].SNR[0]);
+    }
+    rtcm_t *enc = pvt->rtcm;
+    enc->time = pvt->time;
+    enc->obs.n = 1;
+    enc->obs.data[0] = pvt->obs->data[0];
+    for (int msg = 1074; msg <= 1077; msg++) {
+        rtcm_t *dec = (rtcm_t *)sdr_malloc(sizeof(rtcm_t));
+        TEST_ASSERT_TRUE(init_rtcm(dec));
+        dec->time = enc->time;
+        TEST_ASSERT_TRUE(gen_rtcm3(enc, msg, 0, 0));
+        for (int i = 0; i < enc->nbyte; i++) input_rtcm3(dec, enc->buff[i]);
+        TEST_ASSERT_EQ_INT(1, dec->obs.n);
+        TEST_ASSERT_EQ_INT(msg <= 1075 ? 63000 : 63938, dec->obs.data[0].SNR[0]);
+        free_rtcm(dec);
+        sdr_free(dec);
+    }
+    sdr_pvt_free(pvt);
+    cleanup_files();
+}
+
 // test sdr_pvt_udobs() invalid observations -----------------------------------
 static void test_sdr_pvt_udobs_invalid_api(void)
 {
@@ -581,6 +620,7 @@ int main(void)
     TEST_RUN(test_sdr_pvt_udobs_init_epoch_rep_api);
     TEST_RUN(test_sdr_pvt_last_fix_api);
     TEST_RUN(test_sdr_pvt_udobs_update_api);
+    TEST_RUN(test_sdr_pvt_udobs_snr_saturate);
     TEST_RUN(test_sdr_pvt_udobs_invalid_api);
     TEST_RUN(test_sdr_pvt_udnav_api);
     TEST_RUN(test_adjgpsweek_nearest_era);
