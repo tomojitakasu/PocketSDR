@@ -885,18 +885,20 @@ def sys_opt_dlg(root, opt, readonly=0):
     return opt_new if dlg.ok else opt
 
 # show Array Options dialog ----------------------------------------------------
-def array_opt_dlg(root, opt, geom_load=None, geom_save=None, readonly=0):
+def array_opt_dlg(root, opt, geom_load=None, geom_save=None, readonly=0,
+    has_aj=False):
     opt_new = array_opt_new(opt)
     title = 'Array Options'
-    dlg = modal_dlg_new(root, 420, 644, title)
+    dlg = modal_dlg_new(root, 420, 644 if has_aj else 590, title)
     sel_panel_new(dlg.panel, 'Number of Array CH',
         sels=['%d' % n for n in range(9)], var=opt_new.no_array, width=8)
-    sel_panel_new(dlg.panel, 'Anti-Jamming (PI) Array CH',
-        sels=['NONE'] + ['%d' % (MAX_RFCH + n + 1) for n in range(8)],
-        var=opt_new.aj_ch, width=8)
-    sel_panel_new(dlg.panel, 'PI Reference RF CH',
-        sels=['%d' % (n + 1) for n in range(MAX_RFCH)], var=opt_new.aj_ref,
-        width=8)
+    if has_aj:
+        sel_panel_new(dlg.panel, 'Anti-Jamming (PI) Array CH',
+            sels=['NONE'] + ['%d' % (MAX_RFCH + n + 1) for n in range(8)],
+            var=opt_new.aj_ch, width=8)
+        sel_panel_new(dlg.panel, 'PI Reference RF CH',
+            sels=['%d' % (n + 1) for n in range(MAX_RFCH)], var=opt_new.aj_ref,
+            width=8)
     w, h, r = 380, 220, 0.135
     plot = plt.plot_new(dlg.panel, w, h, margin=(0, 0, 0, 0),
         xlim=(-r * w / h, r * w / h), ylim=(-r, r))

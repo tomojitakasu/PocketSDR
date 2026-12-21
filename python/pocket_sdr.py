@@ -118,6 +118,10 @@ except OSError as e:
     print(str(e))
     exit(-1)
 
+# Anti-jamming is available only with a receiver extension.
+HAS_AJ = hasattr(libsdr, 'sdr_rcv_array_get_aj') and hasattr(libsdr,
+    'sdr_rcv_array_set_aj')
+
 # global variables -------------------------------------------------------------
 rcv_body = None
 rcv_page = None
@@ -201,7 +205,7 @@ def rcv_opt_str(sys_opt, inp_opt, sig_opt, array_opt):
     narch = to_int(array_opt.no_array.get())
     if narch > 0:
         opt += ' -ARCH=%d' % (narch)
-        if array_opt.aj_ch.get() != 'NONE':
+        if HAS_AJ and array_opt.aj_ch.get() != 'NONE':
             opt += ' -AJ=%s:%s' % (array_opt.aj_ch.get(),
                 array_opt.aj_ref.get())
     if sys_opt.pvt_rfch.get() != 'ALL':
@@ -631,11 +635,13 @@ def array_get_beam(rcv, arch):
 
 # set array CH anti-jamming mode (0:off, 1:PI) ---------------------------------
 def array_set_aj(rcv, arch, mode, ref):
+    if not HAS_AJ or not rcv: return 0
     libsdr.sdr_rcv_array_set_aj.argtypes = (c_void_p, c_int32, c_int32, c_int32)
     return libsdr.sdr_rcv_array_set_aj(rcv, arch, mode, ref)
 
 # get array CH anti-jamming state ----------------------------------------------
 def array_get_aj(rcv, arch):
+    if not HAS_AJ or not rcv: return None
     mode, ref, supp = c_int32(0), c_int32(0), c_double(0.0)
     w = np.zeros(MAX_RFCH * 2, dtype='float64')
     eig = np.zeros(MAX_RFCH, dtype='float64')
@@ -2027,13 +2033,14 @@ def gen_beam_dirs(parent, p, i):
     az.pack(side=RIGHT, padx=2)
     ttk.Label(panel, text='  AZ').pack(side=RIGHT)
     ttk.Label(panel, text='  CH%-2d' % (i + 9), font=get_font(0, 'bold')).pack(side=LEFT, padx=2)
+    btn.bind('<Button-1>', lambda e: on_beam_update(e, p, i))
+    if not HAS_AJ: return panel
     box = ttk.Combobox(panel, width=5, state='readonly', values=['BEAM', 'PI'],
         textvariable=p.aj_mode[i], justify=CENTER, font=get_font())
     box.pack(side=LEFT, padx=4)
     text = Label(panel, font=get_font(), bg=BG_COLOR1, anchor=W)
     text.pack(side=LEFT, expand=1, fill=X, padx=4)
     p.aj_text.append(text)
-    btn.bind('<Button-1>', lambda e: on_beam_update(e, p, i))
     box.bind('<<ComboboxSelected>>', lambda e: on_aj_mode_change(e, p, i))
     return panel
 
@@ -2068,7 +2075,7 @@ def update_array_page(p):
     narch = to_int(array_opt.no_array.get())
     for i in range(MAX_ARCH):
         config_panel_state(p.beam_panel[i], NORMAL if i < narch else DISABLED)
-    update_aj_stat(p, narch)
+    if HAS_AJ: update_aj_stat(p, narch)
     stat = array_calib_stat(rcv_body)
     if not stat: return
     run, rpy, bias, rms, nep = stat
@@ -2317,7 +2324,7 @@ def on_btn_array_push(bar):
     global array_opt
     array_opt = sdr_opt.array_opt_dlg(root, array_opt,
         geom_load=array_geom_load_file, geom_save=array_geom_save_file,
-        readonly=rcv_body != None)
+        readonly=rcv_body != None, has_aj=HAS_AJ)
 
 # Help button push callback ----------------------------------------------------
 def on_btn_help_push(bar):
