@@ -292,16 +292,21 @@ static void test_sdr_web_command(void)
     TEST_ASSERT_TRUE(strstr(buff, "\"el_mask\"") != NULL);
     TEST_ASSERT_TRUE(strstr(buff, "\"t_lock_pvt\":5,") != NULL);
     TEST_ASSERT_TRUE(strstr(buff, "\"err_cn0\":0,") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"sp_corr_mboc\":0") != NULL);
 
     // a command is acknowledged
     ws_send(sock, "{\"cmd\":\"setopt\",\"name\":\"el_mask\",\"value\":20}");
     ws_recv_type(sock, "ack", buff, sizeof(buff));
     TEST_ASSERT_TRUE(strstr(buff, "\"cmd\":\"setopt\"") != NULL);
     TEST_ASSERT_TRUE(strstr(buff, "\"ok\":true") != NULL);
+    ws_send(sock, "{\"cmd\":\"setopt\",\"name\":\"sp_corr_mboc\",\"value\":0.125}");
+    ws_recv_type(sock, "ack", buff, sizeof(buff));
 
     ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"opts\"}");
     ws_recv_type(sock, "opts", buff, sizeof(buff));
     TEST_ASSERT_TRUE(strstr(buff, "\"el_mask\":20") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"sp_corr_mboc\":0.125") != NULL);
+    sdr_rcv_setopt("sp_corr_mboc", 0.0);
 
     // the lifecycle commands are rejected without a configuration
     ws_send(sock, "{\"cmd\":\"start\"}");

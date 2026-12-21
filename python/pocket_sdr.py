@@ -384,6 +384,7 @@ def set_rcv_opts(sys_opt):
     libsdr.sdr_rcv_setopt(b't_lock_pvt', float(sys_opt.t_lock_pvt.get()))
     libsdr.sdr_rcv_setopt(b'err_cn0', float(sys_opt.err_cn0.get()))
     libsdr.sdr_rcv_setopt('sp_corr'.encode()  , float(sys_opt.sp_corr.get()))
+    libsdr.sdr_rcv_setopt(b'sp_corr_mboc', float(sys_opt.sp_corr_mboc.get()))
     libsdr.sdr_rcv_setopt('t_acq'.encode()    , float(sys_opt.t_acq.get()))
     libsdr.sdr_rcv_setopt('t_acq_ext'.encode(), float(sys_opt.t_acq_ext.get()))
     libsdr.sdr_rcv_setopt('t_coh'.encode()    , float(sys_opt.t_coh.get()))

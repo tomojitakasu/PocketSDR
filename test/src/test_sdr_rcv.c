@@ -322,6 +322,26 @@ static void test_sdr_rcv_str_error_api(void)
     cleanup_files();
 }
 
+// Check full early-late spacing for MBOC and other replicas.
+static void test_sdr_rcv_mboc_spacing(void)
+{
+    const char *sigs[] = {"E1B", "E1C", "l1cp", "L1CD", "L1CA", "B1CP"};
+    const double fs = 4.092e6;
+    sdr_rcv_setopt("sp_corr", 0.2);
+    for (int k = 0; k < 2; k++) {
+        sdr_rcv_setopt("sp_corr_mboc", k ? 0.0 : 0.125);
+        for (int i = 0; i < 6; i++) {
+            sdr_ch_t *ch = sdr_ch_new(sigs[i], 1, fs, 0.0);
+            TEST_ASSERT_TRUE(ch != NULL);
+            double sp = (!k && i < 3 ? 0.125 : 0.2) * fs / 1.023e6;
+            TEST_ASSERT_NEAR(-sp / 2, ch->trk->pos[1], 1e-9);
+            TEST_ASSERT_NEAR( sp / 2, ch->trk->pos[2], 1e-9);
+            sdr_ch_free(ch);
+        }
+    }
+    sdr_rcv_setopt("sp_corr", 0.25);
+}
+
 // test sdr_rcv_setopt() -------------------------------------------------------
 static void test_sdr_rcv_setopt_api(void)
 {
@@ -629,6 +649,7 @@ int main(void)
     TEST_RUN(test_sdr_rcv_multi_str_api);
     TEST_RUN(test_sdr_rcv_str_error_api);
     TEST_RUN(test_sdr_rcv_setopt_api);
+    TEST_RUN(test_sdr_rcv_mboc_spacing);
     TEST_RUN(test_sdr_rcv_status_api);
     TEST_RUN(test_sdr_rcv_gps_health);
     TEST_RUN(test_sdr_rcv_rfch_data_api);

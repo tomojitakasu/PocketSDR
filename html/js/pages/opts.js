@@ -16,6 +16,8 @@ const OPTS = [ // [key, label, selections (free input also allowed)]
         ['0', '0.5', '1', '2', '3', '5']],
     ['sp_corr', 'Correlator Spacing (chip)',
         ['0.05', '0.1', '0.15', '0.2', '0.25', '0.5', '0.75', '1.0']],
+    ['sp_corr_mboc', 'MBOC Spacing (chip, 0 = inherit)',
+        ['0', '0.05', '0.083333', '0.1', '0.125', '0.15', '0.2', '0.25']],
     ['t_acq', 'Integration Time for Acquisition (s)',
         ['0.01', '0.02', '0.05', '0.1', '0.2']],
     ['t_acq_ext', 'Integration Time for Assisted Acq (s)',

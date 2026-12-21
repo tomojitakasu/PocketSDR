@@ -437,6 +437,7 @@ values are shown in the last column.
 | `t_lock_pvt` | Minimum tracking time of a signal used for PVT (s, `0` disables the limit) | `5` | `5` |
 | `err_cn0` | C/N0-dependent pseudorange error for PVT at 44 dB-Hz (m, `0` disables weighting) | `0` | `0` |
 | `sp_corr` | Early/late correlator spacing (chip) | `0.25` | `0.2` |
+| `sp_corr_mboc` | E1B, E1C and L1CP early/late spacing (chip, `0` uses `sp_corr`) | `0` | `0` |
 | `t_acq` | Normal-acquisition integration time (s) | `0.02` | `0.02` |
 | `t_acq_ext` | Doppler-assisted acquisition integration time (s) | `0.10` | `0.10` |
 | `acq_decim` | Acquisition decimation (0 off, 1 L1CA/L1S, 2 also E1B/E1C, 3 all narrowband signals) | `3` | `3` |
@@ -455,6 +456,11 @@ values are shown in the last column.
 | `bump_jump` | Enable BOC bump-jump (`0`/`1`) | `0` | `1` |
 | `max_acq` | Longest code period for unassisted scheduling (ms) | `4.0` | `4.0` |
 | `fast_acq` | Enable fast acquisition (`0`/`1`) | `0` | `0` |
+
+The spacing is the full distance between Early and Late. For example,
+`sp_corr_mboc = 0.125` places them at ±0.0625 chip on E1B, E1C and L1CP.
+Set the spacing before receiver start. See the [recorded-signal evaluation](update_mboc_spacing.md)
+for the effect of IF bandwidth and sampling rate.
 
 Acquisition decimation filters the mixed signal before the search FFT.
 The default `acq_decim = 3` enables the following signals. At 24 Msps input,

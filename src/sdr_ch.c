@@ -100,6 +100,7 @@
 
 // global variables ------------------------------------------------------------
 double sdr_sp_corr = SP_CORR;
+double sdr_sp_corr_mboc = 0.0; // 0: use sdr_sp_corr
 double sdr_t_acq   = T_ACQ;
 double sdr_t_acq_ext = T_ACQ_EXT;
 double sdr_t_coh   = T_COH;
@@ -394,7 +395,9 @@ static sdr_trk_t *trk_new(const char *sig, int prn, const int8_t *code,
 {
     sdr_trk_t *trk = (sdr_trk_t *)sdr_malloc(sizeof(sdr_trk_t));
     double sc = T / sdr_code_len(sig) * fs; // sample / chip
-    double sp = sdr_sp_corr * sc; // correlator spacing (sample)
+    int mboc = !strcmp(sig, "L1CP") || !strcmp(sig, "E1B") || !strcmp(sig, "E1C");
+    double sp = (mboc && sdr_sp_corr_mboc > 0.0 ? sdr_sp_corr_mboc :
+        sdr_sp_corr) * sc;
     int npos = 0;
     trk->pos[npos++] = 0.0;        // P
     trk->pos[npos++] = -0.5 * sp;  // E

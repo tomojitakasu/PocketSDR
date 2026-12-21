@@ -1449,12 +1449,13 @@ Top-level receiver lifecycle and state queries. A receiver wraps a front-end (US
 **`void sdr_rcv_setopt(const char *opt, double value)`**
 <br>
 - **Description**: Set a global library option. Recognized keys are:
-  `epoch`, `lag_epoch`, `el_mask`, `t_lock_pvt`, `err_cn0`, `sp_corr`, `t_acq`,
+  `epoch`, `lag_epoch`, `el_mask`, `t_lock_pvt`, `err_cn0`, `sp_corr`, `sp_corr_mboc`, `t_acq`,
   `acq_decim`, `t_acq_ext`, `t_coh`,
   `t_dll`, `b_dll`, `b_pll`, `b_fll_w`, `b_fll_n`, `max_dop`,
   `thres_cn0_l`, `thres_cn0_ext`, `thres_cn0_u`, `thres_pli`, `lost_th`,
   `bump_jump`, `max_acq`, and `fast_acq`.
 - **Notes**:
+  - Set `sp_corr_mboc` before creating channels. Positive values up to 1 chip override the full early-to-late spacing for E1B, E1C and L1CP. The default `0` uses `sp_corr`.
   - Set `acq_decim` before creating channels. The default `3` enables acquisition decimation for all narrowband signals listed in the [command reference](command_ref.md). Use `0` for full-rate acquisition, `1` for L1CA and L1S only, or `2` for L1CA, L1S, E1B and E1C. Tracking and direct calls to `sdr_search_code()` use the original rate.
   - `t_acq_ext` controls assisted-acquisition integration; `t_coh` requests the coherent PLL update interval for synchronized pilot signals; `thres_cn0_ext` is the assisted-acquisition threshold before applying the tracking-loss-plus-1-dB floor.
   - `t_acq_ext`, `t_coh`, and `thres_cn0_ext` accept only values greater than zero. An invalid or unknown key prints an error and leaves the current value unchanged.

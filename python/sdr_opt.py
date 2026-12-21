@@ -322,6 +322,7 @@ def sys_opt_new(opt_p=None):
     opt.pvt_rfch = StringVar()
     opt.acq_mode = StringVar()
     opt.sp_corr = StringVar()
+    opt.sp_corr_mboc = StringVar()
     opt.t_acq = StringVar()
     opt.t_acq_ext = StringVar()
     opt.t_coh = StringVar()
@@ -349,6 +350,7 @@ def sys_opt_new(opt_p=None):
         opt.pvt_rfch.set(opt_p.pvt_rfch.get())
         opt.acq_mode.set(opt_p.acq_mode.get())
         opt.sp_corr.set(opt_p.sp_corr.get())
+        opt.sp_corr_mboc.set(opt_p.sp_corr_mboc.get())
         opt.t_acq.set(opt_p.t_acq.get())
         opt.t_acq_ext.set(opt_p.t_acq_ext.get())
         opt.t_coh.set(opt_p.t_coh.get())
@@ -376,6 +378,7 @@ def sys_opt_new(opt_p=None):
         opt.pvt_rfch.set('ALL')
         opt.acq_mode.set('Full')
         opt.sp_corr.set('0.25')
+        opt.sp_corr_mboc.set('0')
         opt.t_acq.set('0.02')
         opt.t_acq_ext.set('0.1')
         opt.t_coh.set('0.02')
@@ -841,6 +844,9 @@ def sys_opt_dlg(root, opt, readonly=0):
     panel2b.pack(side=LEFT, expand=1, fill=BOTH)
     sel_panel_new(panel2a, labels[3], sels=('0.05', '0.1', '0.15', '0.2', '0.25',
         '0.5', '0.75', '1.0'), var=opt_new.sp_corr, width=7)
+    sel_panel_new(panel2a, 'MBOC Spacing (chip, 0 = inherit)',
+        sels=('0', '0.05', '0.083333', '0.1', '0.125', '0.15', '0.2', '0.25'),
+        var=opt_new.sp_corr_mboc, width=7)
     sel_panel_new(panel2a, labels[4], sels=('0.01', '0.02', '0.05', '0.1', '0.2'),
         var=opt_new.t_acq, width=7)
     sel_panel_new(panel2a, labels[5], sels=('0.01', '0.02', '0.05', '0.1', '0.2'),

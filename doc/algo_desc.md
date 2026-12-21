@@ -860,7 +860,7 @@ offset.
 The default correlator positions are:
 
 - Prompt `P`;
-- Early `E` and late `L`, spaced by `sdr_sp_corr` chips, default `0.25`;
+- Early `E` and late `L` at ±half the configured spacing from Prompt. The default spacing is `0.25` chip. A positive `sp_corr_mboc` overrides `sp_corr` for E1B, E1C and L1CP.
 - noise correlator `N`, located far away at a fixed sample offset;
 - optional very-early and very-late correlators for BOC false-lock detection.
 
