@@ -282,13 +282,77 @@ static void test_acq_decimation(void)
         sdr_ch_update(ch, ch->T, buff, (ix+N) % (2*N));
         TEST_ASSERT_EQ_INT(SDR_STATE_LOCK, ch->state);
         TEST_ASSERT_NEAR(fd, ch->fd, 2.0);
-        TEST_ASSERT_NEAR(offset, ch->coff*fs, 0.6);
+        double expected = offset - fd / ch->fc * N * 0.5;
+        if (expected < 0.0) expected += N;
+        TEST_ASSERT_NEAR(expected, ch->coff*fs, 0.6);
         TEST_ASSERT_EQ_INT(N, ch->N);
         TEST_ASSERT_NEAR(fs, ch->fs, 0.0);
         TEST_ASSERT_TRUE(ch->acq->P_sum == NULL);
         sdr_ch_update(ch, 2*ch->T, buff, ix);
         TEST_ASSERT_EQ_INT(SDR_STATE_LOCK, ch->state);
-        TEST_ASSERT_EQ_INT(offset == 0 ? 2 : 1, ch->lock);
+        TEST_ASSERT_EQ_INT(1, ch->lock);
+        sdr_buff_free(buff);
+        sdr_ch_free(ch);
+    }
+    sdr_acq_decim = old_mode;
+    sdr_t_acq = old_t;
+    sdr_t_acq_ext = old_ext;
+}
+
+// Check code Doppler at the last acquisition period, including TOW wrap.
+static void test_acq_code_doppler(void)
+{
+    static const struct {
+        const char *sig;
+        int prn, assisted, mode, periods, wrap;
+        double fd;
+    } cases[] = {
+        {"L1CA", 3, 0, 3, 20, 0, 4500.0},
+        {"L1CA", 3, 1, 3, 100, 0, 5920.0},
+        {"B1I", 29, 1, 3, 100, 0, 4670.0},
+        {"L1CA", 3, 1, 0, 100, 1, 5920.0},
+        {"L1CA", 3, 1, 0, 100, -1, -5920.0}
+    };
+    double old_t = sdr_t_acq, old_ext = sdr_t_acq_ext;
+    int old_mode = sdr_acq_decim;
+    for (size_t i = 0; i < sizeof(cases)/sizeof(*cases); i++) {
+        double fs = 16e6, fd = cases[i].fd;
+        int n = cases[i].periods, wrap = cases[i].wrap;
+        sdr_acq_decim = cases[i].mode;
+        sdr_ch_t *ch = sdr_ch_new(cases[i].sig, cases[i].prn, fs, fs/4-fd);
+        TEST_ASSERT_TRUE(ch != NULL);
+        int N = ch->N;
+        double end = wrap > 0 ? N-1.5 : wrap < 0 ? 1.5 : 0.3*N;
+        sdr_buff_t *buff = new_zero_buff((n+1)*N);
+        for (int j = 0; j < buff->N; j++) {
+            double t = (j - (n-1)*N) / fs;
+            double phase = (t - end/fs + t*fd/ch->fc) / ch->T;
+            int k = (int)((phase - floor(phase)) * ch->len_code);
+            int a = (j%4 >= 2 ? -4 : 4) * ch->code[k];
+            buff->data[j] = pack_cpx8(j%2 ? 0 : a, j%2 ? a : 0);
+        }
+        sdr_t_acq = n * ch->T;
+        sdr_t_acq_ext = n * ch->T;
+        ch->state = SDR_STATE_SRCH;
+        ch->acq->fd_ext_valid = cases[i].assisted;
+        ch->acq->fd_ext = (float)fd;
+        if (wrap) {
+            ch->week = 2450;
+            ch->tow = 100000;
+            ch->tow_v = 1;
+            ch->lost_lock = 3000;
+            ch->coff = (wrap > 0 ? 4.5 : N-4.5) / fs;
+        }
+        for (int j = 0; j < n; j++) {
+            sdr_ch_update(ch, j*ch->T, buff, j*N);
+        }
+        TEST_ASSERT_EQ_INT(SDR_STATE_LOCK, ch->state);
+        TEST_ASSERT_TRUE(ch->coff >= 0.0 && ch->coff < ch->T);
+        TEST_ASSERT_NEAR(end, ch->coff*fs, 0.6);
+        if (wrap) {
+            TEST_ASSERT_EQ_INT(1, ch->tow_pred);
+            TEST_ASSERT_EQ_INT(100000 + n - 1 + wrap, ch->tow);
+        }
         sdr_buff_free(buff);
         sdr_ch_free(ch);
     }
@@ -506,6 +570,7 @@ int main(void)
     TEST_RUN(test_sdr_ch_update_search_api);
     TEST_RUN(test_sdr_ch_update_assisted_search_api);
     TEST_RUN(test_acq_decimation);
+    TEST_RUN(test_acq_code_doppler);
     TEST_RUN(test_sdr_ch_l6_acq_fixed_dwell);
     TEST_RUN(test_sdr_ch_update_lock_api);
     TEST_RUN(test_sdr_ch_update_pilot_coherent_api);

@@ -317,6 +317,8 @@ def sys_opt_new(opt_p=None):
     opt.epoch = StringVar()
     opt.lag_epoch = StringVar()
     opt.el_mask = StringVar()
+    opt.t_lock_pvt = StringVar()
+    opt.err_cn0 = StringVar()
     opt.pvt_rfch = StringVar()
     opt.acq_mode = StringVar()
     opt.sp_corr = StringVar()
@@ -342,6 +344,8 @@ def sys_opt_new(opt_p=None):
         opt.epoch.set(opt_p.epoch.get())
         opt.lag_epoch.set(opt_p.lag_epoch.get())
         opt.el_mask.set(opt_p.el_mask.get())
+        opt.t_lock_pvt.set(opt_p.t_lock_pvt.get())
+        opt.err_cn0.set(opt_p.err_cn0.get())
         opt.pvt_rfch.set(opt_p.pvt_rfch.get())
         opt.acq_mode.set(opt_p.acq_mode.get())
         opt.sp_corr.set(opt_p.sp_corr.get())
@@ -367,6 +371,8 @@ def sys_opt_new(opt_p=None):
         opt.epoch.set('1.0')
         opt.lag_epoch.set('0.8')
         opt.el_mask.set('15')
+        opt.t_lock_pvt.set('5')
+        opt.err_cn0.set('0')
         opt.pvt_rfch.set('ALL')
         opt.acq_mode.set('Full')
         opt.sp_corr.set('0.25')
@@ -810,7 +816,7 @@ def sys_opt_dlg(root, opt, readonly=0):
         'Lost Decision Count (windows)', 'RF CH for PVT')
     opt_new = sys_opt_new(opt)
     title = 'System Options'
-    dlg = modal_dlg_new(root, 660, 527, title)
+    dlg = modal_dlg_new(root, 660, 581, title)
     ttk.Button(dlg.btns, width=12, padding=(2, 2), text='Set Default',
         command=lambda: sys_opt_set_default(opt_new)).pack(side=LEFT, padx=1)
     panel1 = Frame(dlg.panel, bg=BG_COLOR, relief=GROOVE, borderwidth=2)
@@ -821,6 +827,10 @@ def sys_opt_dlg(root, opt, readonly=0):
         var=opt_new.lag_epoch, width=7)
     sel_panel_new(panel1, labels[2], sels=('5', '10', '15', '20', '25', '30'),
         var=opt_new.el_mask, width=7)
+    sel_panel_new(panel1, 'Minimum Lock Time for PVT (s, 0 = off)',
+        sels=('0', '1', '2', '5', '10', '15', '30'), var=opt_new.t_lock_pvt, width=7)
+    sel_panel_new(panel1, 'PVT Range Error at 44 dB-Hz (m, 0 = off)',
+        sels=('0', '0.5', '1', '2', '3', '5'), var=opt_new.err_cn0, width=7)
     sel_panel_new(panel1, labels[21], sels=['ALL'] + ['%d' % (i + 1)
         for i in range(MAX_RFCH * 2)], var=opt_new.pvt_rfch, width=7)
     panel2 = Frame(dlg.panel, bg=BG_COLOR, relief=GROOVE, borderwidth=2)

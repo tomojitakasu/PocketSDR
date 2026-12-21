@@ -54,7 +54,7 @@
 double sdr_epoch     = SDR_EPOCH;
 double sdr_lag_epoch = LAG_EPOCH;
 double sdr_el_mask   = EL_MASK;
-double sdr_t_lock_pvt = 0.0;    // min tracking time of signals for PVT (s)
+double sdr_t_lock_pvt = 5.0;    // min tracking time of signals for PVT (s)
 double sdr_err_cn0   = 0.0;     // pseudorange error at 44 dB-Hz for PVT (m)
 static const int systems[] = {
     SYS_GPS, SYS_GLO, SYS_GAL, SYS_QZS, SYS_CMP, SYS_IRN, SYS_SBS, 0

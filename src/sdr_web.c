@@ -76,7 +76,7 @@
 #define TOPIC_CORR_HIST 13      // topic: correlator history (binary)
 #define N_TOPIC         13      // number of topics
 
-#define N_OPT          20       // number of system options
+#define N_OPT          22       // number of system options
 
 #define MIN(x, y)      ((x) < (y) ? (x) : (y))
 #define CLIP(x, lo, hi) ((x) < (lo) ? (lo) : ((x) > (hi) ? (hi) : (x)))
@@ -844,13 +844,14 @@ static const char *opt_names[] = {
     "epoch", "lag_epoch", "el_mask", "sp_corr", "t_acq", "t_acq_ext", "t_dll",
     "t_coh", "b_dll", "b_pll", "b_fll_w", "b_fll_n", "max_dop", "thres_cn0_l",
     "thres_cn0_u", "thres_cn0_ext", "thres_pli", "lost_th", "bump_jump",
-    "max_acq"
+    "max_acq", "t_lock_pvt", "err_cn0"
 };
 
 // get system option values ----------------------------------------------------
 static void get_opts(double *vals)
 {
     extern double sdr_epoch, sdr_lag_epoch, sdr_el_mask, sdr_sp_corr;
+    extern double sdr_t_lock_pvt, sdr_err_cn0;
     extern double sdr_t_acq, sdr_t_acq_ext, sdr_t_dll, sdr_t_coh;
     extern double sdr_b_dll, sdr_b_pll, sdr_b_fll_w, sdr_b_fll_n;
     extern double sdr_max_dop, sdr_thres_cn0_l, sdr_thres_cn0_u;
@@ -861,7 +862,8 @@ static void get_opts(double *vals)
         sdr_t_acq_ext, sdr_t_dll, sdr_t_coh, sdr_b_dll, sdr_b_pll,
         sdr_b_fll_w, sdr_b_fll_n, sdr_max_dop, sdr_thres_cn0_l,
         sdr_thres_cn0_u, sdr_thres_cn0_ext, sdr_thres_pli, (double)sdr_lost_th,
-        (double)sdr_bump_jump, sdr_max_acq
+        (double)sdr_bump_jump, sdr_max_acq,
+        sdr_t_lock_pvt, sdr_err_cn0
     };
     memcpy(vals, v, sizeof(v));
 }

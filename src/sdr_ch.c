@@ -765,6 +765,11 @@ static void search_sig(sdr_ch_t *ch, double time, const sdr_buff_t *buff,
                 for (int j = 0; j < ch->N; j++) mean += p[j] / ch->N;
                 track_cn0 = mean > 0.0 ? 10.0 * log10(MAX(p[peak]/mean-1.0,
                     0.01)/ch->T) : 0.0;
+            } else {
+                // Propagate the accumulated peak from the midpoint to the last code period.
+                double dt = 0.5 * (ch->acq->n_sum - 1) * ch->T;
+                coff -= fd / ch->fc * dt;
+                coff -= floor(coff / ch->T) * ch->T;
             }
             start_track(ch, time, fd, coff, track_cn0);
             sdr_log(3, "$LOG,%.3f,%s,%d,SIGNAL FOUND (%.1f,%.1f,%.7f)", ch->time,

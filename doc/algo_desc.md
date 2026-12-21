@@ -744,11 +744,11 @@ $$
 \mathrm{coff} = \frac{i_{\mathrm{code}}}{f_s}
 $$
 
-At the start of tracking, `coff` is the estimated code offset modulo one primary
-code period. The tracking loop then refines it continuously through the DLL and
-carrier-aided code update. Because acquisition uses `2 * N` samples but searches
-only the first `N` code offsets for peak selection, the initial offset is kept
-inside one code period.
+For non-CSK signals, the accumulated peak estimates the code offset near the
+midpoint of the acquisition interval. Before starting tracking, the receiver
+propagates the offset to the last code period using the refined Doppler
+frequency and wraps it into `[0, T)`. This reduces the initial pseudorange
+bias, especially for long Doppler-assisted acquisitions.
 
 The Doppler estimate is refined by `sdr_fine_dop()`, which fits the local power
 shape around the detected Doppler bin. This gives a better initial frequency
@@ -783,6 +783,8 @@ if n_sum * T >= T_acq:
     if cn0 >= threshold:
         fd = fine_doppler(P_sum, fd_index)
         coff = code_index / fs
+        if not CSK:
+            coff = (coff - (fd / fc) * (n_sum - 1) * T / 2) mod T
         start_track(fd, coff, cn0)
     else:
         return to idle
@@ -1994,9 +1996,9 @@ configuration:
 - RAIM-FDE is enabled;
 - `err_cn0` (m) adds `err_cn0^2 * 10^((44 - C/N0)/10)` to the pseudorange error
   variance (default: off);
-- `t_lock_pvt` (s) excludes the signals tracked for less than this time, because
-  the DLL is still settling just after lock (default: off). The observation data
-  output is not affected.
+- `t_lock_pvt` excludes signals from PVT while the DLL settles after acquisition
+  or reacquisition. The default is 5 s. Set it to 0 to disable the limit.
+  The limit leaves observation logs and RTCM3 output unchanged.
 
 Before calling `pntpos()`, the receiver selects one L1-like pseudorange per
 satellite. The implementation deletes duplicated L1 observations by keeping the

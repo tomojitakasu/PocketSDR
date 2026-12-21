@@ -744,5 +744,10 @@ purposes, is prohibited.
   Fixed the Galileo E5aQ primary code, the GPS / QZSS L5 XB code period
   (GitHub PR #104) and Python log routing and stream counters (GitHub PRs
   #102 and #103). Added CAD files for a Pocket SDR FE 4CH / Raspberry Pi 5 case.
+- **2026-12-21** Reduced PVT spikes after signal reacquisition by correcting
+  for code Doppler during acquisition and excluding signals from PVT for
+  the first 5 seconds of tracking by default. Added minimum lock time
+  (`t_lock_pvt`) and C/N0 weighting (`err_cn0`) to System Options in
+  pocket_web and pocket_sdr.py.
 
 --------------------------------------------------------------------------------

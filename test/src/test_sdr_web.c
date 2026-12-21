@@ -290,6 +290,8 @@ static void test_sdr_web_command(void)
     ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"opts\"}");
     ws_recv_type(sock, "opts", buff, sizeof(buff));
     TEST_ASSERT_TRUE(strstr(buff, "\"el_mask\"") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"t_lock_pvt\":5,") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"err_cn0\":0,") != NULL);
 
     // a command is acknowledged
     ws_send(sock, "{\"cmd\":\"setopt\",\"name\":\"el_mask\",\"value\":20}");
@@ -383,6 +385,11 @@ static void test_sdr_web_config(void)
         "\"fftw\":\"wisdom.txt\"}");
     ws_recv_type(sock, "ack", buff, sizeof(buff));
 
+    ws_send(sock, "{\"cmd\":\"setopt\",\"name\":\"t_lock_pvt\",\"value\":0}");
+    ws_recv_type(sock, "ack", buff, sizeof(buff));
+    ws_send(sock, "{\"cmd\":\"setopt\",\"name\":\"err_cn0\",\"value\":2.5}");
+    ws_recv_type(sock, "ack", buff, sizeof(buff));
+
     // the configuration reads back as it was set
     ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"cfg\"}");
     ws_recv_type(sock, "cfg", buff, sizeof(buff));
@@ -405,6 +412,8 @@ static void test_sdr_web_config(void)
 
     sock_close(sock);
     sdr_web_stop(web); // saves the settings file
+    sdr_rcv_setopt("t_lock_pvt", 5.0);
+    sdr_rcv_setopt("err_cn0", 0.0);
 
     // a new server restores the settings
     web = start_server();
@@ -415,6 +424,16 @@ static void test_sdr_web_config(void)
 
     sock = ws_open();
     ws_recv_type(sock, "hello", buff, sizeof(buff));
+    ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"opts\"}");
+    ws_recv_type(sock, "opts", buff, sizeof(buff));
+    TEST_ASSERT_TRUE(strstr(buff, "\"t_lock_pvt\":0,") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"err_cn0\":2.5,") != NULL);
+    ws_send(sock, "{\"cmd\":\"opts_default\"}");
+    ws_recv_type(sock, "ack", buff, sizeof(buff));
+    ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"opts\"}");
+    ws_recv_type(sock, "opts", buff, sizeof(buff));
+    TEST_ASSERT_TRUE(strstr(buff, "\"t_lock_pvt\":5,") != NULL);
+    TEST_ASSERT_TRUE(strstr(buff, "\"err_cn0\":0,") != NULL);
     ws_send(sock, "{\"cmd\":\"get\",\"topic\":\"cfg\"}");
     ws_recv_type(sock, "cfg", buff, sizeof(buff));
     TEST_ASSERT_TRUE(strstr(buff, "\"inp\":1") != NULL);

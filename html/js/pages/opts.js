@@ -10,6 +10,10 @@ const OPTS = [ // [key, label, selections (free input also allowed)]
         ['0.1', '0.2', '0.5', '1.0', '2.0']],
     ['el_mask', 'Elevation Mask for PVT (°)',
         ['5', '10', '15', '20', '25', '30']],
+    ['t_lock_pvt', 'Minimum Lock Time for PVT (s, 0 = off)',
+        ['0', '1', '2', '5', '10', '15', '30']],
+    ['err_cn0', 'PVT Range Error at 44 dB-Hz (m, 0 = off)',
+        ['0', '0.5', '1', '2', '3', '5']],
     ['sp_corr', 'Correlator Spacing (chip)',
         ['0.05', '0.1', '0.15', '0.2', '0.25', '0.5', '0.75', '1.0']],
     ['t_acq', 'Integration Time for Acquisition (s)',
@@ -41,7 +45,7 @@ const OPTS = [ // [key, label, selections (free input also allowed)]
         ['1.0', '2.0', '5.0', '10.0', '20.0']]
 ];
 
-const N_PVT = 3; // number of the PVT options at the head of OPTS
+const N_PVT = 5; // number of the PVT options at the head of OPTS
 
 // option value table (bare: also wrapped in an option group frame) ------------
 function optbl(opts, bare) {

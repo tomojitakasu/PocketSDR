@@ -458,7 +458,17 @@ static void test_sdr_pvt_lock_cn0_opts(void)
     rcv.nch = 1;
     pvt->ix = 200000;
 
-    // default: all satellites are used with the same weight
+    // The default accepts a signal from exactly five seconds of lock.
+    TEST_ASSERT_NEAR(5.0, sdr_t_lock_pvt, 1e-12);
+    TEST_ASSERT_NEAR(0.0, sdr_err_cn0, 1e-12);
+    n = run_synth_epoch(pvt, rr, 40.0, 30.0, 4.999);
+    TEST_ASSERT_EQ_INT(n - 1, pvt->sol->ns);
+    TEST_ASSERT_TRUE(pos_err(pvt, rr) < 0.1);
+    n = run_synth_epoch(pvt, rr, 5.0, 30.0, 5.0);
+    TEST_ASSERT_EQ_INT(n, pvt->sol->ns);
+
+    // Disable the lock limit to test C/N0 weighting independently.
+    sdr_t_lock_pvt = 0.0;
     n = run_synth_epoch(pvt, rr, 5.0, 30.0, 1.0);
     TEST_ASSERT_TRUE(n >= 6);
     TEST_ASSERT_EQ_INT(SOLQ_SINGLE, pvt->sol->stat);
@@ -480,7 +490,7 @@ static void test_sdr_pvt_lock_cn0_opts(void)
     TEST_ASSERT_TRUE(pos_err(pvt, rr) < 0.1);
     n = run_synth_epoch(pvt, rr, 5.0, 30.0, 10.0);
     TEST_ASSERT_EQ_INT(n, pvt->sol->ns);
-    sdr_t_lock_pvt = 0.0;
+    sdr_t_lock_pvt = 5.0;
 
     sdr_pvt_free(pvt);
     cleanup_files();
