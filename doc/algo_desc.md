@@ -348,9 +348,9 @@ The channel state machine has three states:
 - `SDR_STATE_LOCK`: tracking, decoding navigation data, and producing
   observables.
 
-The receiver scheduler allows at most one channel to be in the active search
-state at a time. This limits acquisition CPU load while all locked channels
-continue tracking in parallel.
+The receiver has two search slots. The normal slot handles all eligible
+searches. The second slot handles re-acquisition and same-satellite assisted
+acquisition. Locked channels continue tracking in parallel.
 
 ### 2.5 Receiver Initialization
 
@@ -551,8 +551,8 @@ Data Flow of Signal Acquisition
 ### 3.2 Search Scheduling
 
 The receiver calls `update_srch_ch()` once per 1 ms input block. If the IF
-buffer is close to full, no new search is started. If another channel is
-already searching, the scheduler waits. Otherwise, it rotates through idle
+buffer is close to full, no new search is started. When a slot is available,
+the scheduler rotates through idle
 channels and starts a search if one of these conditions is true:
 
 - re-acquisition is possible after recent lock loss;
@@ -565,6 +565,21 @@ Re-acquisition uses the channel's last tracked Doppler for up to 60 s after
 loss, provided the previous lock lasted at least 2 s. Assisted acquisition uses
 a locked signal from the same satellite and scales the tracked Doppler by the
 carrier-frequency ratio.
+
+For live input on ARM64 Linux, the default CPU target is 85%. On other
+Linux systems, set `-ACQ_CPU=<percent>` to enable the same control.
+Every 250 ms the receiver samples the aggregate CPU counters in
+`/proc/stat`. It counts idle and I/O wait as idle time. This measures
+system load across all cores, including applications outside Pocket SDR.
+
+Each sample above the target raises the restriction by one level. A sample
+at least five percentage points below the target lowers it by one level.
+Level 0 allows both slots. Levels 1 through 4 allow one search at a time
+and delay the next scan by 10, 50, 200 or 500 ms, respectively. The assisted
+slot gets the first opportunity. After it starts a search, the normal slot
+gets the next turn. Ongoing searches finish with their original integration
+time. The target cannot cap the CPU cost of tracking or other processes.
+Missing CPU statistics restore normal scheduling.
 
 ### 3.3 Parallel Code Phase Search
 
@@ -794,7 +809,7 @@ if n_sum * T >= T_acq:
 This pseudocode is useful when considering changes. Any alternative acquisition
 method still has to produce the same channel-start outputs: Doppler `fd`, code
 offset `coff`, and initial C/N0. It also has to cooperate with the receiver's
-single-search scheduler and buffer-lag limits.
+search scheduler and buffer-lag limits.
 
 ### 3.11 Failure Modes and Re-Acquisition
 
@@ -821,9 +836,8 @@ The receiver uses the same core PCPS helper as offline acquisition, but the
 real-time receiver path differs in scheduling and state management. `pocket_acq`
 can spend all CPU on one file segment and one set of PRNs. `sdr_rcv.c` must
 protect ongoing tracking, keep input buffers from overflowing, and share CPU
-with navigation and PVT generation. The single active search channel and the
-buffer-usage guard are therefore part of the algorithm, not just implementation
-details.
+with navigation and PVT generation. The scheduler limits concurrent searches
+and checks buffer usage before starting a search.
 
 
 <div class="pagebreak"></div>
@@ -2094,8 +2108,8 @@ formats so the hot loops can use vector integer operations.
 
 ### 7.5 Search Load Control and Doppler Assistance
 
-Only one idle channel is actively acquired at a time. This prevents acquisition
-from starving tracking. Re-acquisition and same-satellite Doppler assistance
+The scheduler limits concurrent acquisitions as described in Section 3.2.
+Re-acquisition and same-satellite Doppler assistance
 reduce the number of Doppler bins, often to three bins, which greatly reduces
 the FFT search cost for reacquired or companion signals.
 
@@ -2226,7 +2240,7 @@ fall behind.
 `update_srch_ch()` therefore enforces:
 
 - no new acquisition when buffer usage is too high;
-- no new acquisition while another channel is already in `SDR_STATE_SRCH`;
+- no new acquisition while the allowed search slots are busy;
 - round-robin selection of the next idle channel;
 - preference for reacquisition and assisted acquisition when available.
 
@@ -2375,7 +2389,7 @@ they also define the receiver algorithm's practical behavior.
 These values are tuned for a host-based software receiver. They balance
 sensitivity, CPU load, latency, and robustness. Increasing acquisition
 integration time may improve weak-signal detection, but it also extends the time
-one channel occupies the single active search slot. Increasing loop bandwidths
+one channel occupies a search slot. Increasing loop bandwidths
 may improve dynamic response, but it increases noise in Doppler, phase, and
 code observables. Increasing `MAX_BUFF` improves tolerance to CPU bursts at the
 cost of memory.
@@ -3094,10 +3108,8 @@ outputs remain available.
 
 ### J.4 Why Acquisition Is Conservative
 
-The receiver does not attempt every possible acquisition optimization. It uses a
-robust PCPS method with non-coherent accumulation and a single active search
-slot. This is conservative, but it matches the real-time receiver requirement:
-locked channels should not be sacrificed to speed up cold search.
+The receiver uses PCPS with non-coherent accumulation and limits concurrent
+searches to protect locked channels during cold acquisition.
 
 More aggressive acquisition methods can be added for specific signals, but they
 should preserve three properties:

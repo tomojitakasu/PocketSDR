@@ -2,7 +2,7 @@
 # **Pocket SDR - An Open-Source GNSS SDR,<br> ver. 0.23**
 
 <div style="text-align: right;">
-<strong>2026-12-20</strong>
+<strong>2026-12-21</strong>
 </div>
 
 ---
@@ -332,6 +332,13 @@ constraints to be aware of:
   comfortable sweet spot for general L1 use on Pi 5. Heavier configs
   (LimeSDR 60 Msps × 2-band, Pocket SDR FE 8CH × multi-band) will
   saturate the Pi 5 CPU and are intended for desktop use.
+
+* **Acquisition under load**. On 64-bit Raspberry Pi OS, live receivers
+  reduce acquisition work when total system CPU usage exceeds 85% across
+  all cores. Tracking continues at the input rate. To change the target,
+  use `pocket_trk -rcvopt "-ACQ_CPU=80"` or enter `-ACQ_CPU=80` in Receiver
+  Options in the GUI or Web UI. Use `-ACQ_CPU=0` to disable this control.
+  File replay is unaffected. See [Search Scheduling](doc/algo_desc.md#32-search-scheduling).
 
 * **PocketFFT vs FFTW3**: PocketFFT (default) works on aarch64 with
   NEON. If FFT becomes a bottleneck for your workload, FFTW3 is
@@ -727,7 +734,7 @@ purposes, is prohibited.
   satellites while the PVT solution is available, and the satellite health
   evaluation on the Satellites pages of the GUI and the Web UI by masking
   the QZSS L1C/A and L1C/B health flags.
-- **2026-12-20 (v0.23)**: Added GPS / QZSS CNAV and BeiDou B-CNAV1 / B-CNAV2
+- **2026-12-21 (v0.23)**: Added GPS / QZSS CNAV and BeiDou B-CNAV1 / B-CNAV2
   ephemeris decoding and RINEX 4.02 support. Improved QZSS L6D / L6E
   acquisition and weak-signal decoding with CSK-aware integration, coherent
   symbol detection and Reed-Solomon retries using symbol reliability (see
@@ -736,18 +743,16 @@ purposes, is prohibited.
   1.5-1.9x at 16 Msps. Added narrowband acquisition decimation (`acq_decim`)
   and real FFTs for coherent L6 detection (see doc/update_trk_acq.md).
   Added receiver extension callbacks and the `-pvtch` and `-rcvopt` options
-  to pocket_trk. Shortened the pseudorange transient after lock and added
-  PVT options to exclude newly locked signals (`t_lock_pvt`) and weight
-  pseudoranges by C/N0 (`err_cn0`). Fixed receiver timing after IF data
-  loss, carrier phase discontinuities at epoch adjustments (GitHub issue #109),
-  and missing observations and false loss-of-lock flags in RTCM3 MSM.
+  to pocket_trk. Shortened the pseudorange transient after lock. Reduced
+  PVT spikes after signal reacquisition by correcting for code Doppler
+  during acquisition and excluding signals from PVT for the first 5 seconds
+  of tracking by default. Added minimum lock time (`t_lock_pvt`) and C/N0
+  weighting of pseudoranges (`err_cn0`) to System Options in pocket_web
+  and pocket_sdr.py. Fixed receiver timing after IF data loss, carrier phase
+  discontinuities at epoch adjustments (GitHub issue #109), and missing
+  observations and false loss-of-lock flags in RTCM3 MSM.
   Fixed the Galileo E5aQ primary code, the GPS / QZSS L5 XB code period
   (GitHub PR #104) and Python log routing and stream counters (GitHub PRs
   #102 and #103). Added CAD files for a Pocket SDR FE 4CH / Raspberry Pi 5 case.
-- **2026-12-21** Reduced PVT spikes after signal reacquisition by correcting
-  for code Doppler during acquisition and excluding signals from PVT for
-  the first 5 seconds of tracking by default. Added minimum lock time
-  (`t_lock_pvt`) and C/N0 weighting (`err_cn0`) to System Options in
-  pocket_web and pocket_sdr.py.
 
 --------------------------------------------------------------------------------

@@ -325,7 +325,7 @@ pocket_trk [-sig sig -prn prn[,...] [-rfch ch[,...]] ...]
            [-p bus[,port]] [-c conf_file]
            [-driver name] [-gain gain] [-bw bw] [-gpio val] [-EXT_CLOCK]
            [-NO_SYNC] [-fd dopp] [-log path] [-nmea path] [-rtcm path] [-raw path] ...
-           [-arch nch] [-geom file] [-sens name[,...]]
+           [-arch nch] [-geom file] [-rcvopt opts] [-sens name[,...]]
            [-h height] [-opt file] [-debug file] [-v] [file]
 ```
 
@@ -406,6 +406,13 @@ The input can be a local file, a TCP stream, a Pocket SDR FE device, or a SoapyS
 - `-geom file`
   - Array element positions file (body-frame, `pocket_sdr.py` array
     geometry format) applied at startup. [none]
+- `-rcvopt opts`
+  - Pass a [receiver options string](api_ref.md#receiver-options-string).
+    For example, `-rcvopt "-ACQ_CPU=85"` reduces acquisition work when
+    system CPU usage exceeds 85% on Linux. This is the default for live
+    input on ARM64 Linux, including Raspberry Pi 5. Other Linux builds
+    default to off. Use `-rcvopt "-ACQ_CPU=0"` to disable the limit.
+    File replay is unaffected.
 - `-sens name[,...]`
   - Sensors of the RF channels of a SoapySDR device to log every 10 s as
     `$SENS,<time>,<rfch>,<name>,<value>`, e.g. `temp`, `rssi`, `lo_locked`

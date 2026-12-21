@@ -207,6 +207,14 @@ This API reference describes the **Pocket SDR** C library (`libsdr`). The librar
   - IF data statistics: std-dev, data rate (MB/s), cumulative size (MB), buffer usage (%), running accumulators for 8-bit and CS16 streams, sample count.
 <br><br>
 
+- `sdr_acq_ctrl_t`
+  - Per-receiver state for [acquisition CPU control](#sec-acq-ctrl). The scheduler
+    stores the CPU target (`target`, %), restriction level (`level`, 0–4),
+    previous CPU counters (`total`, `idle`), and millisecond ticks for the last
+    CPU poll (`poll`) and search activity (`last`). A nonzero `norm_first` gives
+    the normal search slot the next turn under load.
+<br><br>
+
 - `sdr_ch_th_t`
   - Channel thread state: run flag, owning `sdr_ch_t`, IF buffer read pointer, back-pointer to receiver, OS thread handle.
 <br><br>
@@ -1346,6 +1354,12 @@ Top-level receiver lifecycle and state queries. A receiver wraps a front-end (US
 - `-ARRAY` — output one RTCM3 obs stream per array element (station ID = CH).
 - `-SCALE=<scale>` — raw-to-IF LUT scale for INT8 / CS8 / CS16 formats (0 enables AGC; default 1.0).
 - `-TRACE[=<level>]` — enable debug trace logging at `<level>`.
+- `-ACQ_CPU=<percent>` — Linux system CPU target for live acquisition
+  (integer 10–100, 0 disables control). The default is 85 on ARM64 Linux
+  and 0 elsewhere. The receiver limits concurrent searches and delays new
+  attempts under load. File replay ignores this option. See
+  [Acquisition CPU Control](#sec-acq-ctrl) and
+  [Search Scheduling](algo_desc.md#32-search-scheduling).
 - `-FAST_SRCH` — enable fast acquisition (the `fast_acq` key of
   `sdr_rcv_setopt()` enables it as well). The receiver predicts initial Doppler
   from `.pocket_navdata.csv` navigation/almanac data plus the last FIX position
@@ -1632,6 +1646,47 @@ Top-level receiver lifecycle and state queries. A receiver wraps a front-end (US
 **`void sdr_rcv_array_calib(sdr_rcv_t *rcv, const obsd_t *obs, int nobs, const nav_t *nav, const double *rr)`**
 <br>
 - **Description**: Per-epoch driver invoked by `sdr_pvt_udsol()` after each PVT update. Holds `rcv->mtx` while calling `sdr_array_calib()`.
+<br><br>
+
+<a id="sec-acq-ctrl"></a>
+
+### Acquisition CPU Control
+
+The receiver manages these calls automatically for live input on Linux.
+Applications using `sdr_rcv_open_*` configure the target through `-ACQ_CPU`.
+For a custom scheduler, zero-initialize one `sdr_acq_ctrl_t` per receiver,
+set `ctrl.target` at startup, and skip CPU updates when the target is zero.
+
+**`int sdr_acq_cpu_target(const char *opt, int fallback)`**
+<br>
+- Parse the first `-ACQ_CPU=` value in the space-separated receiver options
+  string `opt`. Pass an empty string for no options.
+- **Returns** the integer percentage (10–100), `0` to disable control, or
+  `fallback` if the option is missing or invalid.
+<br><br>
+
+**`double sdr_acq_cpu_update(sdr_acq_ctrl_t *ctrl, uint64_t total, uint64_t idle)`**
+<br>
+- Pass cumulative CPU time across all cores in `total` and the idle portion
+  in `idle`, both in the same units. The Linux receiver samples `/proc/stat`
+  every 250 ms and counts I/O wait as idle time.
+- Each sample above `ctrl->target` raises `ctrl->level` by one, up to 4.
+  A sample at least five percentage points below the target lowers it by
+  one, down to 0. Otherwise the level stays unchanged.
+- **Returns** the percentage of CPU time spent busy since the previous sample.
+  The first sample or an invalid counter interval resets the level to 0
+  and returns `-1.0`. Pass `0, 0` if CPU statistics are unavailable.
+<br><br>
+
+**`int sdr_acq_ready(sdr_acq_ctrl_t *ctrl, uint32_t tick, int busy)`**
+<br>
+- Pass the current millisecond tick from `sdr_get_tick()` and the number of
+  occupied search slots (`busy`, 0–2).
+- **Returns** `1` if the scheduler may scan for a new search, otherwise `0`.
+  Level 0 requires at least one free slot. Levels 1–4 require both slots
+  to be free and a gap of 10, 50, 200 or 500 ms, respectively.
+- At levels 1–4, a busy slot or a return value of `1` sets `ctrl->last` to
+  `tick`. The gap starts again even if the scan finds no eligible channel.
 <br><br>
 
 

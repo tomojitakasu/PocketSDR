@@ -330,6 +330,14 @@ typedef struct {                // SDR IF data statistics
     int cnt;                    // sample count for stats
 } sdr_stats_t;
 
+typedef struct {                // acquisition CPU load control
+    uint64_t total, idle;       // previous CPU counters
+    uint32_t poll, last;        // last CPU poll and slot activity (ms)
+    int target;                 // CPU load target (%, 0: disabled)
+    int level;                  // throttling level (0-4)
+    int norm_first;             // give the normal slot priority
+} sdr_acq_ctrl_t;
+
 struct sdr_rcv_tag;
 
 typedef struct {                // SDR receiver channel thread type
@@ -702,6 +710,9 @@ void sdr_rcv_array_calib(sdr_rcv_t *rcv, const obsd_t *obs, int nobs,
     const nav_t *nav, const double *rr);
 
 // sdr_rcv.c
+int sdr_acq_cpu_target(const char *opt, int fallback);
+double sdr_acq_cpu_update(sdr_acq_ctrl_t *ctrl, uint64_t total, uint64_t idle);
+int sdr_acq_ready(sdr_acq_ctrl_t *ctrl, uint32_t tick, int busy);
 sdr_rcv_t *sdr_rcv_new(const char **sigs, const int *prns, int n, int fmt,
     int nrfch, double fs, const double *fo, const int *IQ, const int *bits,
     const char *opt);

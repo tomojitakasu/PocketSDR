@@ -65,6 +65,12 @@
 #define NUM_COL    106          // number of channel status columns
 #define MAX_ACQ    4.0          // max code length for direct acquisition (ms)
 #define MAX_BUFF_USE 90         // max buffer usage rate (%)
+#define ACQ_CPU_CYC 250         // CPU sampling interval (ms)
+#if defined(__linux__) && defined(__aarch64__)
+#define ACQ_CPU_DEFAULT 85      // system CPU target for live acquisition (%)
+#else
+#define ACQ_CPU_DEFAULT 0
+#endif
 #define SRCH_SCAN_MAX 32        // max IDLE CHs tested by fast search slot (/cyc)
 #define MAX_BAR    12           // C/N0 bar width
 #define SAMPLES_STATS 100       // samples for stats
@@ -1442,12 +1448,12 @@ static void start_srch(sdr_ch_t *ch, int slot)
 // update fast signal search slot (re-acquisition and assisted acquisition) -----
 //   The scan runs in the receiver thread every cycle while the slot is free, so
 //   the IDLE channels tested per call are capped to bound the scan time.
-static void update_srch_fast(sdr_rcv_t *rcv, const int *anchor, int n_anchor)
+static int update_srch_fast(sdr_rcv_t *rcv, const int *anchor, int n_anchor)
 {
     int n_test = 0;
 
     if (srch_slot_busy(rcv, SDR_SRCH_FAST)) {
-        return;
+        return 0;
     }
     for (int i = 0; i < rcv->nch && n_test < SRCH_SCAN_MAX; i++) {
         // search next IDLE channel eligible for aided acquisition
@@ -1458,9 +1464,10 @@ static void update_srch_fast(sdr_rcv_t *rcv, const int *anchor, int n_anchor)
         n_test++;
         if (re_acq(rcv, ch) || assist_acq(rcv, ch, anchor, n_anchor)) {
             start_srch(ch, SDR_SRCH_FAST);
-            break;
+            return 1;
         }
     }
+    return 0;
 }
 
 // update normal signal search slot ----------------------------------------------
@@ -1497,20 +1504,91 @@ static void update_srch_norm(sdr_rcv_t *rcv, const int *anchor, int n_anchor)
     }
 }
 
-// update signal search channels -------------------------------------------------
-static void update_srch_ch(sdr_rcv_t *rcv)
+// Parse the optional CPU target once at receiver startup.
+int sdr_acq_cpu_target(const char *opt, int fallback)
+{
+    const char *key = "-ACQ_CPU=", *p = strstr(opt, key);
+    if (!p) return fallback;
+    p += strlen(key);
+    if (*p < '0' || *p > '9') return fallback;
+    char *end;
+    long n = strtol(p, &end, 10);
+    if (*end && *end != ' ') return fallback;
+    return n == 0 || (n >= 10 && n <= 100) ? (int)n : fallback;
+}
+
+// Adjust one level per sample, keeping a five percentage point dead band.
+double sdr_acq_cpu_update(sdr_acq_ctrl_t *ctrl, uint64_t total,
+    uint64_t idle)
+{
+    uint64_t dt = total - ctrl->total, di = idle - ctrl->idle;
+    int valid = ctrl->total && total > ctrl->total && di <= dt;
+    ctrl->total = total;
+    ctrl->idle = idle;
+    if (!valid) {
+        ctrl->level = 0;
+        return -1.0;
+    }
+    double load = 100.0 * (dt - di) / dt;
+    if (load > ctrl->target && ctrl->level < 4) ctrl->level++;
+    if (load <= ctrl->target - 5 && ctrl->level > 0) ctrl->level--;
+    return load;
+}
+
+// Limit new searches without blocking the IF thread.
+int sdr_acq_ready(sdr_acq_ctrl_t *ctrl, uint32_t tick, int busy)
+{
+    static const uint32_t gap[] = {0, 10, 50, 200, 500};
+    if (!ctrl->level) return busy < 2;
+    if (busy) ctrl->last = tick;
+    if (tick - ctrl->last < gap[ctrl->level]) return 0;
+    ctrl->last = tick;
+    return 1;
+}
+
+#ifdef __linux__
+// Sample aggregate CPU counters, excluding guest time already counted in user time.
+static void poll_acq_cpu(sdr_acq_ctrl_t *ctrl, uint32_t tick, double time)
+{
+    if (tick - ctrl->poll < ACQ_CPU_CYC) return;
+    ctrl->poll = tick;
+    unsigned long long u, n, s, idle, wait, irq, soft, steal;
+    FILE *fp = fopen("/proc/stat", "r");
+    int count = fp ? fscanf(fp, "cpu %llu %llu %llu %llu %llu %llu %llu %llu",
+        &u, &n, &s, &idle, &wait, &irq, &soft, &steal) : 0;
+    if (fp) fclose(fp);
+    int level = ctrl->level;
+    if (count != 8) {
+        sdr_acq_cpu_update(ctrl, 0, 0);
+        return;
+    }
+    double load = sdr_acq_cpu_update(ctrl, u + n + s + idle + wait + irq + soft +
+        steal, idle + wait);
+    if (load >= 0.0 && level != ctrl->level) {
+        sdr_log(4, "$LOG,%.3f,,0,ACQ CPU %.1f%% LEVEL %d", time, load, ctrl->level);
+    }
+}
+#endif
+
+// Update signal search channels, alternating slots under sustained load.
+static void update_srch_ch(sdr_rcv_t *rcv, sdr_acq_ctrl_t *ctrl, uint32_t tick)
 {
     int anchor[SDR_MAX_NCH], n_anchor;
 
     if (rcv->stats.buff_use > MAX_BUFF_USE) { // IF data buffer full ?
         return;
     }
-    if (srch_slot_busy(rcv, SDR_SRCH_FAST) &&
-        srch_slot_busy(rcv, SDR_SRCH_NORM)) {
+    int busy = srch_slot_busy(rcv, SDR_SRCH_FAST) +
+               srch_slot_busy(rcv, SDR_SRCH_NORM);
+    if (!sdr_acq_ready(ctrl, tick, busy)) return;
+    n_anchor = get_assist_anchors(rcv, anchor);
+    if (!ctrl->level) {
+        update_srch_fast(rcv, anchor, n_anchor);
+    } else if (!ctrl->norm_first && update_srch_fast(rcv, anchor, n_anchor)) {
+        ctrl->norm_first = 1;
         return;
     }
-    n_anchor = get_assist_anchors(rcv, anchor);
-    update_srch_fast(rcv, anchor, n_anchor);
+    ctrl->norm_first = 0;
     update_srch_norm(rcv, anchor, n_anchor);
 }
 
@@ -1639,12 +1717,17 @@ static void raise_rcv_pri(void)
 static void *rcv_thread(void *arg)
 {
     sdr_rcv_t *rcv = (sdr_rcv_t *)arg;
+    sdr_acq_ctrl_t ctrl = {0};
     int nraw = raw_size(rcv), size, sum_size = 0, nskip;
     uint32_t tick = sdr_get_tick(), tick_r = tick;
     uint8_t *raw = (uint8_t *)sdr_malloc(nraw);
     uint8_t *zero = (uint8_t *)sdr_malloc(nraw);
 #ifdef __linux__
     prctl(PR_SET_NAME, "sdr_rcv"); // thread name for top -H
+    if (rcv->dev != SDR_DEV_FILE && rcv->nch) {
+        ctrl.target = sdr_acq_cpu_target(rcv->opt, ACQ_CPU_DEFAULT);
+        ctrl.poll = tick - ACQ_CPU_CYC;
+    }
 #endif
     if (rcv->dev == SDR_DEV_USB || rcv->dev == SDR_DEV_SOAPY) {
         raise_rcv_pri();
@@ -1690,7 +1773,11 @@ static void *rcv_thread(void *arg)
             1e-6;
         
         // update signal search channel (gated by the receiver extension)
-        if (sdr_ext_srch_ena(rcv)) update_srch_ch(rcv);
+        uint32_t now = ctrl.target ? sdr_get_tick() : 0;
+#ifdef __linux__
+        if (ctrl.target) poll_acq_cpu(&ctrl, now, ix * SDR_CYC);
+#endif
+        if (sdr_ext_srch_ena(rcv)) update_srch_ch(rcv, &ctrl, now);
 
         // update PVT solution
         sdr_pvt_udsol(rcv->pvt, ix);

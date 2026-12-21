@@ -84,6 +84,43 @@ static sdr_rcv_t *new_rcv_one_channel(void)
         "-FAST_SRCH");
 }
 
+// Check CPU limits, overload, hysteresis, recovery and missing CPU statistics.
+static void test_acq_cpu_control(void)
+{
+    sdr_acq_ctrl_t ctrl = {0};
+    TEST_ASSERT_EQ_INT(85, sdr_acq_cpu_target("", 85));
+    TEST_ASSERT_EQ_INT(0, sdr_acq_cpu_target("-ACQ_CPU=0", 85));
+    TEST_ASSERT_EQ_INT(85, sdr_acq_cpu_target("-ACQ_CPU=101", 85));
+    TEST_ASSERT_EQ_INT(85, sdr_acq_cpu_target("-ACQ_CPU=0x", 85));
+    ctrl.target = sdr_acq_cpu_target("-FAST_SRCH -ACQ_CPU=85 -GAIN=4", 0);
+    TEST_ASSERT_EQ_INT(85, ctrl.target);
+    TEST_ASSERT_TRUE(sdr_acq_cpu_update(&ctrl, 100, 20) < 0.0);
+    TEST_ASSERT_TRUE(sdr_acq_ready(&ctrl, 0, 1));
+    TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, 0, 2));
+    for (int i = 1; i <= 5; i++) {
+        double load = sdr_acq_cpu_update(&ctrl, 100 + 100*i, 20 + 5*i);
+        TEST_ASSERT_NEAR(95.0, load, 1e-9);
+        TEST_ASSERT_EQ_INT(i < 4 ? i : 4, ctrl.level);
+        TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, 1000*i, 1));
+    }
+    TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, 5499, 0));
+    TEST_ASSERT_TRUE(sdr_acq_ready(&ctrl, 5500, 0));
+    TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, 5501, 0));
+    sdr_acq_cpu_update(&ctrl, 700, 62);
+    TEST_ASSERT_EQ_INT(4, ctrl.level);
+    for (int i = 1; i <= 4; i++) {
+        sdr_acq_cpu_update(&ctrl, 700 + 100*i, 62 + 20*i);
+        TEST_ASSERT_EQ_INT(4 - i, ctrl.level);
+    }
+    TEST_ASSERT_TRUE(sdr_acq_ready(&ctrl, 5502, 1));
+    sdr_acq_cpu_update(&ctrl, 1200, 142);
+    TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, UINT32_MAX - 4, 1));
+    TEST_ASSERT_TRUE(!sdr_acq_ready(&ctrl, 4, 0));
+    TEST_ASSERT_TRUE(sdr_acq_ready(&ctrl, 5, 0));
+    TEST_ASSERT_TRUE(sdr_acq_cpu_update(&ctrl, 0, 0) < 0.0);
+    TEST_ASSERT_TRUE(sdr_acq_ready(&ctrl, 6, 1));
+}
+
 // test sdr_rcv_new() and sdr_rcv_free() ---------------------------------------
 static void test_sdr_rcv_new_free_api(void)
 {
@@ -640,6 +677,7 @@ static void test_sdr_rcv_planar_file_api(void)
 int main(void)
 {
     cleanup_files();
+    TEST_RUN(test_acq_cpu_control);
     TEST_RUN(test_sdr_rcv_new_free_api);
     TEST_RUN(test_sdr_rcv_new_array_api);
     TEST_RUN(test_sdr_rcv_new_rfch_api);
