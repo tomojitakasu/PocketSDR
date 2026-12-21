@@ -126,7 +126,7 @@ static int search_sig(data_t *data, const char *sig, int sys, int prn,
 {
     int sat = satno(sys, prn);
     double T = sdr_code_cyc(sig);
-    int N = (int)(fs * T), len_code;
+    int N = (int)(fs * T + 0.5), len_code;
     
     // generate code FFT
     if (!code_fft[sat-1]) {

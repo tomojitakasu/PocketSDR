@@ -575,19 +575,19 @@ static void test_sdr_rcv_array_api(void)
 // test CH planar multi-CH IF data replay --------------------------------------
 static void test_sdr_rcv_planar_file_api(void)
 {
-    const double fs = 10000.0;
-    const int nch = 2, N = (int)(SDR_CYC * fs), ncyc = 50;
+    const double fs = atof("4.092") * 1e6;
+    const int nch = 2, N = 4092, ncyc = 50;
     double ep[6] = {2026, 9, 3, 0, 0, 0.0};
     double fo[SDR_MAX_RFCH] = {1575.42e6, 1575.42e6};
     int IQ[SDR_MAX_RFCH] = {2, 2}, bits[SDR_MAX_RFCH] = {16, 16};
-    int16_t val[2][2] = {{1000, 1000}, {-1000, -1000}};
+    int16_t val[3][2] = {{1000, 1000}, {-1000, -1000}, {0, 0}};
     FILE *fp = fopen(TMP_IFDATA, "wb");
     
     TEST_ASSERT_TRUE(fp != NULL);
     for (int c = 0; c < ncyc; c++) { // CH planar blocks of a cycle
         for (int k = 0; k < nch; k++) {
             for (int i = 0; i < N; i++) {
-                fwrite(val[k], sizeof(int16_t), 2, fp);
+                fwrite(val[c ? k : 2], sizeof(int16_t), 2, fp);
             }
         }
     }
@@ -596,8 +596,9 @@ static void test_sdr_rcv_planar_file_api(void)
         SDR_FMT_CS16, nch, fs, fo, IQ, bits));
     
     sdr_rcv_t *rcv = sdr_rcv_open_file(NULL, NULL, 0, SDR_FMT_CS16, fs, fo, IQ,
-        bits, 0.0, 1.0, TMP_IFDATA, EMPTY_TYPES, EMPTY_PATHS, "-SCALE=1.0");
+        bits, SDR_CYC, 1.0, TMP_IFDATA, EMPTY_TYPES, EMPTY_PATHS, "-SCALE=1.0");
     TEST_ASSERT_TRUE(rcv != NULL);
+    TEST_ASSERT_EQ_INT(N, rcv->N);
     TEST_ASSERT_EQ_INT(nch, rcv->nrfch); // number of RF CHs read from the tag
     
     for (int i = 0; i < 100 && rcv->ix < 1; i++) sdr_sleep_msec(10);

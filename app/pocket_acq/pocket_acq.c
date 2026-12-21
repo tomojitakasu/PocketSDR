@@ -61,8 +61,8 @@ static sdr_buff_t *read_cs_data(const char *file, int fmt, double fs, double T,
     double toff)
 {
     int bs = sample_byte(fmt, 2);
-    size_t cnt = (T > 0.0) ? (size_t)(fs * T) : 0;
-    size_t off = (size_t)(fs * toff) * bs, size;
+    size_t cnt = (T > 0.0) ? (size_t)(fs * T + 0.5) : 0;
+    size_t off = (size_t)(fs * toff + 0.5) * bs, size;
     FILE *fp;
 
     if (!(fp = fopen(file, "rb"))) {
@@ -165,7 +165,7 @@ int search_sig(const char *sig, int prn, const sdr_buff_t *buff, double fs,
     
     // generate code FFT
     double T = sdr_code_cyc(sig);
-    int N = (int)(fs * T), Nz = opt[2] ? 0 : N;
+    int N = (int)(fs * T + 0.5), Nz = opt[2] ? 0 : N;
     sdr_cpx_t *code_fft = sdr_cpx_malloc(2 * N);
     sdr_gen_code_fft(code, NULL, len_code, T, 0.0, fs, N, Nz, code_fft);
     

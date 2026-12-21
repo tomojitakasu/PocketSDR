@@ -57,6 +57,16 @@ static void test_sdr_ch_new_free_api(void)
     TEST_ASSERT_TRUE(ch != NULL);
     TEST_ASSERT_TRUE(!strcmp(ch->sig, "L1CA"));
     sdr_ch_free(ch);
+
+    double fs = atof("4.092") * 1e6;
+    ch = sdr_ch_new("L1CA", 1, fs, 0.0);
+    TEST_ASSERT_TRUE(ch != NULL);
+    TEST_ASSERT_EQ_INT(4092, ch->N);
+    sdr_ch_free(ch);
+    ch = sdr_ch_new("E1C", 1, fs, 0.0);
+    TEST_ASSERT_TRUE(ch != NULL);
+    TEST_ASSERT_EQ_INT(4 * 4092, ch->N);
+    sdr_ch_free(ch);
     
     TEST_ASSERT_TRUE(sdr_ch_new("UNKNOWN", 1, 4e6, 0.0) == NULL);
     TEST_ASSERT_TRUE(sdr_ch_new("L1CA", 0, 4e6, 0.0) == NULL);

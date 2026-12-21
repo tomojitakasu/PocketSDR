@@ -222,8 +222,18 @@ static void test_sdr_buff_read_api(void)
     TEST_ASSERT_EQ_INT(3, SDR_CPX8_I(buff->data[1]));
     TEST_ASSERT_EQ_INT(4, SDR_CPX8_Q(buff->data[1]));
     sdr_buff_free(buff);
-    
     TEST_ASSERT_TRUE(sdr_read_data(TMP_DATA, 1.0, 1, 1.0, 99.0) == NULL);
+
+    int8_t iq[4092 * 4] = {0};
+    iq[4092 * 2] = 3;
+    iq[4092 * 2 + 1] = -4;
+    write_file(TMP_DATA, iq, sizeof(iq));
+    buff = sdr_read_data(TMP_DATA, atof("4.092") * 1e6, 2, SDR_CYC, SDR_CYC);
+    TEST_ASSERT_TRUE(buff != NULL);
+    TEST_ASSERT_EQ_INT(4092, buff->N);
+    TEST_ASSERT_EQ_INT(3, SDR_CPX8_I(buff->data[0]));
+    TEST_ASSERT_EQ_INT(4, SDR_CPX8_Q(buff->data[0]));
+    sdr_buff_free(buff);
 }
 
 // sdr_tag_write(), sdr_tag_read() --------------------------------------------

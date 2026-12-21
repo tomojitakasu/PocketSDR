@@ -627,8 +627,8 @@ void sdr_lpf_apply(sdr_lpf_t *lpf, sdr_cpx8_t *data, int N)
 sdr_buff_t *sdr_read_data(const char *file, double fs, int IQ, double T,
     double toff)
 {
-    size_t cnt = (T > 0.0) ? (size_t)(fs * T * IQ) : 0;
-    size_t off = (size_t)(fs * toff * IQ);
+    size_t cnt = (T > 0.0) ? (size_t)(fs * T + 0.5) * IQ : 0;
+    size_t off = (size_t)(fs * toff + 0.5) * IQ;
     size_t size;
     FILE *fp;
     
@@ -1053,7 +1053,7 @@ int sdr_search_code_dft(const sdr_cpx_t *code_fft, const sdr_buff_t *buff,
 //      fds      (I)  Doppler frequency bins as ndarray (Hz)
 //      len_fds  (I)  length of Doppler frequency bins
 //      P        (IO) Correlation powers in the Doppler frequencies - Code offset
-//                   space as float 2D-array (N x len_fs, N = (int)(fs * T))
+//                   space as float 2D-array (N x len_fs, N = round(fs * T))
 //
 //  return:
 //      none
