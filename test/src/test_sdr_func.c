@@ -824,6 +824,30 @@ static void test_sdr_corr_std2_precombined(void)
     sdr_buff_free(buff);
 }
 
+// Keep the polarity of code-aligned correlations in noise.
+static void test_sdr_corr_std_cpx_polarity(void)
+{
+    enum { N = 4000 };
+    static sdr_cpx_t buff[N], corr[3];
+    static float code[N];
+    double pos[3] = {0.0, -2.0, 2.0};
+    unsigned int seed = 1;
+
+    for (int i = 0; i < 100; i++) {
+        float sign = i % 2 ? 1.0f : -1.0f;
+        for (int j = 0; j < N; j++) {
+            code[j] = (seed = seed * 1103515245u + 12345u) >> 31 ? 1.0f : -1.0f;
+            for (int k = 0; k < 2; k++) {
+                seed = seed * 1103515245u + 12345u;
+                buff[j][k] = (float)((int)(seed >> 16) % 13 - 6);
+            }
+            buff[j][0] += sign * code[j];
+        }
+        sdr_corr_std_cpx(buff, N, 0, N, 4e6, 0.0, 0.0, code, pos, 3, corr);
+        TEST_ASSERT_NEAR(sign, corr[0][0], 0.5);
+    }
+}
+
 // sdr_corr_max(), sdr_fine_dop(), sdr_shift_freq(), sdr_dop_bins() ------------
 static void test_sdr_search_helper_api(void)
 {
@@ -1130,6 +1154,7 @@ int main(void)
     TEST_RUN(test_sdr_corr_std_equiv);
     TEST_RUN(test_sdr_corr_std_wraps);
     TEST_RUN(test_sdr_corr_std_cpx_code_equiv);
+    TEST_RUN(test_sdr_corr_std_cpx_polarity);
     TEST_RUN(test_sdr_corr_std2_precombined);
     TEST_RUN(test_sdr_search_helper_api);
     TEST_RUN(test_sdr_psd_api);
