@@ -2619,7 +2619,8 @@ void sdr_res_code(const int8_t *code_I, const int8_t *code_Q, int len_code,
     memset(code_res, 0, sizeof(sdr_cpx16_t) * (N + Nz));
 
     for (int i = 0; i < N; i++) {
-        int j = (int)((coff * fs + i) * dx) % len_code;
+        int j = (int)floor((coff * fs + i) * dx) % len_code;
+        if (j < 0) j += len_code;
         code_res[i].I = code_I[j];
         code_res[i].Q = code_Q ? code_Q[j] : code_I[j];
     }
@@ -2652,7 +2653,8 @@ void sdr_gen_code_fft(const int8_t *code_I, const int8_t *code_Q, int len_code,
 
     memset(code_res, 0, sizeof(sdr_cpx_t) * (N + Nz));
     for (int i = 0; i < N; i++) {
-        int j = (int)((coff * fs + i) * dx) % len_code;
+        int j = (int)floor((coff * fs + i) * dx) % len_code;
+        if (j < 0) j += len_code;
         code_res[i][0] = code_I[j];
         code_res[i][1] = code_Q ? code_Q[j] : 0;
     }
