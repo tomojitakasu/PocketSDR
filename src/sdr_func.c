@@ -1986,7 +1986,7 @@ void sdr_corr_std_cpx(const sdr_cpx_t *buff, int len_buff, int ix, int N,
         code_sum[i+1] = code_sum[i] + code_res[i];
     }
     sdr_corr_std(buff_cpx8, 0, N, fs, fc, phi, code_res, code_sum, NULL, NULL,
-        SDR_CBOC_SCALE, 0.0, pos, n, 0, corr, C);
+        SDR_CBOC_SCALE, 0.0, pos, n, 1, corr, C);
     sdr_free(code_res);
     sdr_free(code_sum);
     sdr_buff_free(buff_cpx8);
