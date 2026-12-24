@@ -866,7 +866,7 @@ def sec_code(sig, prn):
 #
 def res_code(code, T, coff, fs, N, Nz=0):
     dx = len(code) / T / fs
-    ix = ((coff * fs + np.arange(N)) * dx).astype('int')
+    ix = np.floor((coff * fs + np.arange(N)) * dx).astype('int')
     code = np.array(code[ix % len(code)], dtype='complex64')
     if Nz > 0:
         code = np.hstack([code, np.zeros(Nz, dtype='complex64')])

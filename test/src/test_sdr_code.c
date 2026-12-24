@@ -162,6 +162,15 @@ static void test_sdr_res_code_api(void)
     TEST_ASSERT_EQ_INT(1, code_res[3].Q);
     TEST_ASSERT_EQ_INT(0, code_res[4].I);
     TEST_ASSERT_EQ_INT(0, code_res[4].Q);
+    
+    // negative code offset: chips 2, 3, 0, 1
+    const int8_t code_N[] = {1, 1, 1, -1};
+    sdr_res_code(code_N, NULL, 4, 1.0, -0.375, 4.0, 4, 0, code_res);
+    
+    TEST_ASSERT_EQ_INT(1, code_res[0].I);
+    TEST_ASSERT_EQ_INT(-1, code_res[1].I);
+    TEST_ASSERT_EQ_INT(1, code_res[2].I);
+    TEST_ASSERT_EQ_INT(1, code_res[3].I);
 }
 
 // test sdr_gen_code_fft() -----------------------------------------------------
