@@ -66,7 +66,7 @@ def ch_new(sig, prn, fs, fi, max_dop=MAX_DOP, sp_corr=SP_CORR, add_corr=0,
     ch.fs = fs                      # sampling frequency (Hz)
     ch.fi = shift_freq(sig, prn, fi) # IF frequency (Hz)
     ch.T = sdr_code.code_cyc(sig)   # code cycle (period) (s)
-    ch.N = int(fs * ch.T)           # number of samples in a code cycle
+    ch.N = int(fs * ch.T + 0.5)     # number of samples in a code cycle
     ch.fd = 0.0                     # Doppler frequency (Hz)
     ch.coff = 0.0                   # code offset (s)
     ch.phi = 0.0                    # carrier phase (cyc)
@@ -134,12 +134,13 @@ def trk_new(sig, prn, code, T, fs, sp_corr, add_corr):
     trk.err_phas = 0.0              # carrier phase error (cyc)
     trk.sumP = trk.sumE = trk.sumL = trk.sumN = 0.0 # sum of correlator outputs
     trk.code = []
+    N = int(fs * T + 0.5)
     for i in range(N_CODE):
         coff = -i / fs / N_CODE
         if sig == 'L6D' or sig == 'L6E':
-            trk.code.append(sdr_code.gen_code_fft(code, T, coff, fs, int(fs * T)))
+            trk.code.append(sdr_code.gen_code_fft(code, T, coff, fs, N))
         else:
-            trk.code.append(sdr_code.res_code(code, T, coff, fs, int(fs * T)))
+            trk.code.append(sdr_code.res_code(code, T, coff, fs, N))
     return trk
 
 # initialize signal tracking ---------------------------------------------------

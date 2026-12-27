@@ -64,8 +64,8 @@ log_str = None     # log stream
 #      file      (I) Digitalized IF data file path
 #      fs        (I) Sampling frequency (Hz)
 #      IQ        (I) Sampling type (1: I-sampling, 2: IQ-sampling)
-#      T         (I) Sample period (s)
-#      toff=0.0  (I) Time offset from the beginning (s) (optional)
+#      T         (I) Duration (s), rounded to nearest sample (0: all complete)
+#      toff=0.0  (I) Time offset (s), rounded to nearest sample (optional)
 #      fmt='INT8' (I) On-disk sample format: 'INT8' / 'INT8X2' / 'CS16' (optional)
 #
 #  returns:
@@ -73,33 +73,30 @@ log_str = None     # log stream
 #
 def read_data(file, fs, IQ, T, toff=0.0, fmt='INT8'):
     fmt = fmt.upper()
-    if fmt == 'CS16':
-        # int16 I, int16 Q interleaved; Q polarity opposite of INT8X2
-        off = int(fs * toff) * 4
-        cnt = int(fs * T) * 2 if T > 0.0 else -1   # int16 element count
-        f = open(file, 'rb')
-        f.seek(off, os.SEEK_SET)
-        raw = np.fromfile(f, dtype=np.int16, count=cnt)
-        f.close()
-        if cnt > 0 and len(raw) < cnt:
+    if fmt in ('INT8X2', 'CS16'):
+        IQ = 2
+    dtype = np.dtype('int16' if fmt == 'CS16' else 'int8')
+    off = int(fs * toff + 0.5) * IQ * dtype.itemsize
+    cnt = int(fs * T + 0.5) * IQ if T > 0.0 else -1
+
+    with open(file, 'rb') as f:
+        if cnt < 0 and off > os.fstat(f.fileno()).st_size:
             return np.array([], dtype='complex64')
-        return (raw[0::2].astype('float32') +
-                raw[1::2].astype('float32') * 1j).astype('complex64')
-
-    off = int(fs * toff * IQ)
-    cnt = int(fs * T * IQ) if T > 0.0 else -1 # all if T=0.0
-
-    f = open(file, 'rb')
-    f.seek(off, os.SEEK_SET)
-    raw = np.fromfile(f, dtype=np.int8, count=cnt)
-    f.close()
+        f.seek(off, os.SEEK_SET)
+        raw = np.fromfile(f, dtype=dtype, count=cnt)
 
     if len(raw) < cnt:
         return np.array([], dtype='complex64')
     elif IQ == 1: # I-sampling
         return np.array(raw, dtype='complex64')
-    else: # IQ-sampling
-        return np.array(raw[0::2] - raw[1::2] * 1j, dtype='complex64')
+
+    # Ignore any incomplete pair at the end of the file.
+    data = np.empty(len(raw) // 2, dtype='complex64')
+    data.real = raw[:2 * len(data):2]
+    data.imag = raw[1::2]
+    if fmt != 'CS16':
+        data.imag *= -1
+    return data
 
 #-------------------------------------------------------------------------------
 #  Parallel code search in digitized IF data.
@@ -118,7 +115,7 @@ def read_data(file, fs, IQ, T, toff=0.0, fmt='INT8'):
 #               space as float32 2D-ndarray
 #
 def search_code(code_fft, T, buff, ix, fs, fi, fds):
-    N = int(fs * T)
+    N = int(fs * T + 0.5)
     P = np.zeros((len(fds), N), dtype='float32')
     
     for i in range(len(fds)):
