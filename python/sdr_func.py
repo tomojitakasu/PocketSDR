@@ -153,9 +153,18 @@ def shift_freq(sig, fcn, fi):
 def dop_bins(T, dop, max_dop):
     return np.arange(dop - max_dop, dop + max_dop + DOP_STEP / T, DOP_STEP / T)
 
+# native correlators pack I and Q into signed four-bit components ---------------
+def _use_native_corr(buff, ix, N):
+    if not libsdr or not LIBSDR_ENA or ix < 0 or ix + N > len(buff):
+        return False
+    if buff.dtype != np.complex64 or not buff.flags.c_contiguous:
+        return False
+    values = buff[ix:ix+N].view('float32')
+    return values.size > 0 and values.min() >= -8 and values.max() <= 7
+
 # mix carrier and standard correlator ------------------------------------------
 def corr_std(buff, ix, N, fs, fc, phi, code, pos):
-    if libsdr and LIBSDR_ENA:
+    if _use_native_corr(buff, ix, N):
         corr = np.empty(len(pos), dtype='complex64')
         code_real = np.array(code.real, dtype='float32')
         pos = np.array(pos, dtype='double')
@@ -173,7 +182,7 @@ def corr_std(buff, ix, N, fs, fc, phi, code, pos):
 
 # mix carrier and FFT correlator -----------------------------------------------
 def corr_fft(buff, ix, N, fs, fc, phi, code_fft):
-    if libsdr and LIBSDR_ENA:
+    if _use_native_corr(buff, ix, N):
         corr = np.empty(N, dtype='complex64')
         libsdr.sdr_corr_fft_cpx.argtypes = [
             ctypeslib.ndpointer('complex64'), c_int32, c_int32, c_int32,
@@ -192,7 +201,10 @@ def mix_carr(buff, ix, N, fs, fc, phi):
     if len(carr_tbl) == 0:
         carr_tbl = np.array(np.exp(-2j * np.pi * np.arange(256) / 256),
                        dtype='complex64')
-    i = ((fc / fs * np.arange(N) + phi) * 256).astype('uint8')
+    t = np.arange(N)
+    i = ((fc / fs * t + phi) * 256).astype('uint8')
+    if ix < 0 or ix + N > len(buff):
+        return np.take(buff, ix + t, mode='wrap') * carr_tbl[i]
     return buff[ix:ix+N] * carr_tbl[i]
 
 # standard correlator ----------------------------------------------------------
