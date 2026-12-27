@@ -72,7 +72,7 @@ def fine_coff(sig, fs, P, coffs, ix):
 def search_sig(data, sig, sys, prn, dif, fs, fi, rrate):
     sat = satno(sys, prn)
     T = sdr_code.code_cyc(sig)
-    N = int(fs * T)
+    N = int(fs * T + 0.5)
     
     # generate code FFT
     if sat not in code_fft:

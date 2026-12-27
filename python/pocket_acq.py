@@ -94,7 +94,7 @@ def search_sig(sig, prn, data, fs, fi, max_dop, zero_pad):
     
     # generate code FFT
     T = sdr_code.code_cyc(sig)
-    N = int(fs * T)
+    N = int(fs * T + 0.5)
     code_fft = sdr_code.gen_code_fft(code, T, 0.0, fs, N, N if zero_pad else 0)
     
     # doppler search bins
@@ -269,9 +269,9 @@ def add_text(ax, x, y, text, color='k'):
 #     -fmt fmt
 #         On-disk IF sample format. [INT8]
 #           INT8   : signed byte, real-sampling (also IQ-sampling with -IQ /
-#                    nonzero -fi).
+#                    zero -fi).
 #           INT8X2 : interleaved signed byte, IQ-sampling, Q stored with
-#                    PocketSDR sign convention (file Q is negated when read).
+#                    PocketSDR sign convention (file Q is negated). Forces IQ=2.
 #           CS16   : interleaved signed int16, IQ-sampling, Q polarity opposite
 #                    of INT8X2 (standard SoapySDR convention). Forces IQ=2.
 #
